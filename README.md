@@ -1,1 +1,29 @@
 # Shellcamp
+
+Interactive Linux labs in the browser. Pick a lab, get a real shell in an isolated sandbox, follow the steps, and have each one verified automatically.
+
+## Motivation
+
+Learning Linux and operating systems needs a real terminal, not screenshots. Shellcamp gives every user a disposable Linux environment started in under a second, with guided labs (processes, signals, pipes, namespaces, cgroups, permissions, networking and whatever else we can think off in development). The platform checks the system state after each step, so the user knows whether the step was done correctly.
+
+The sandbox is not Docker: it is a **custom container runtime written in Go** (Linux namespaces, overlayfs, cgroups v2, seccomp, PTY over WebSocket). A Docker driver exists as a fallback behind the same interface.
+## Architecture
+
+```
+Browser ──REST/WebSocket──> api (Gin, unprivileged) ──gRPC (unix socket)──> shellcampd (root, sandbox runtime)
+                                   │
+                              PostgreSQL
+```
+
+- **api**: REST, auth, RBAC, WebSocket proxy, session policy (idle timeout, deadlines, reconciliation)
+- **shellcampd**: creates and destroys sandboxes, attaches terminals, runs step checks
+- **shellcamp-init**: PID 1 inside each sandbox, opens the PTY and hands it to the daemon
+- **PostgreSQL**: users, labs, sessions, progress; desired state and history
+
+## Stack
+
+Go, Gin, GORM, PostgreSQL, golang-migrate, golang-jwt, gRPC, creack/pty, xterm.js.
+
+## Requirements
+
+Linux kernel >= 5.14 with cgroup v2 for the native runtime. Other platforms can use the Docker driver.
