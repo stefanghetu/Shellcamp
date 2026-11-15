@@ -7,6 +7,21 @@ Interactive Linux labs in the browser. Pick a lab, get a real shell in an isolat
 Learning Linux and operating systems needs a real terminal, not screenshots. Shellcamp gives every user a disposable Linux environment started in under a second, with guided labs (processes, signals, pipes, namespaces, cgroups, permissions, networking and whatever else we can think off in development). The platform checks the system state after each step, so the user knows whether the step was done correctly.
 
 The sandbox is not Docker: it is a **custom container runtime written in Go** (Linux namespaces, overlayfs, cgroups v2, seccomp, PTY over WebSocket). A Docker driver exists as a fallback behind the same interface.
+
+## Features
+ 
+- [ ] Register, login and logout with JWT; roles: guest, member, admin
+- [ ] Lab catalog with categories, search, filters, sorting and pagination
+- [ ] Real Linux terminal in the browser, one isolated sandbox per user
+- [ ] Guided lab steps with automatic verification
+- [ ] Progress tracking per user
+- [ ] Reviews and ratings for labs
+- [ ] User profiles, public or private
+- [ ] Follow and join requests (approve / reject)
+- [ ] Classrooms and assignments (teacher and students)
+- [ ] Admin panel: manage users and labs, audit log
+- [ ] Landing page
+
 ## Architecture
 
 ```
