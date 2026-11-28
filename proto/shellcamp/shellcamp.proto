@@ -1,0 +1,195 @@
+syntax = "proto3";
+
+package shellcamp;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/ursus161/shellcamp/proto/shellcamp;shellcamppb";
+
+// Contract between api (policy, desired state) and shellcampd (mechanism,
+// real state). Every RPC is idempotent on session_id, which api generates.
+service SandboxService {
+  // Starts a sandbox. A repeated call with the same session_id is a no-op.
+  rpc Create(CreateRequest) returns (CreateResponse);
+
+  // Terminal. The first request must be `start`. The stream begins with the
+  // scrollback and ends with a final `end` message carrying the reason.
+  rpc Attach(stream AttachRequest) returns (stream AttachResponse);
+
+  // Runs the checks of one lab step.
+  rpc Check(CheckRequest) returns (CheckResponse);
+
+  // Sends resource usage every 2 s until the session ends.
+  rpc Stats(StatsRequest) returns (stream StatsResponse);
+
+  // Sessions that actually exist on this host, used by api's reconciliation.
+  rpc List(ListRequest) returns (ListResponse);
+
+  // Stops and cleans up. An unknown session_id is not an error.
+  rpc Destroy(DestroyRequest) returns (DestroyResponse);
+}
+
+// Create
+
+enum Profile {
+  PROFILE_UNSPECIFIED = 0; // treated as DEFAULT
+  PROFILE_DEFAULT = 1;
+  PROFILE_SYSLAB = 2; // allows unshare, setns, mount and ptrace inside the user namespace
+}
+
+message Limits {
+  uint32 memory_mb = 1;
+  uint32 cpu_millis = 2; // 1000 = one CPU
+  uint32 pids = 3;
+  uint32 tmpfs_mb = 4; // size of the writable layer
+}
+
+message CreateRequest {
+  string session_id = 1;
+  string image = 2; // digest-pinned image
+  Limits limits = 3;
+  Profile profile = 4;
+  // Absolute deadline, enforced by the daemon as a safety net when api is down.
+  google.protobuf.Timestamp deadline = 5;
+}
+
+message CreateResponse {}
+
+// Attach
+
+enum AttachMode {
+  ATTACH_MODE_UNSPECIFIED = 0; // treated as RO
+  ATTACH_MODE_RO = 1; // teacher: sees output, cannot type or resize
+  ATTACH_MODE_RW = 2; // owner
+}
+
+message AttachStart {
+  string session_id = 1;
+  AttachMode mode = 2;
+  uint32 cols = 3;
+  uint32 rows = 4;
+}
+
+message Resize {
+  uint32 cols = 1;
+  uint32 rows = 2;
+}
+
+message AttachRequest {
+  oneof msg {
+    AttachStart start = 1;
+    bytes data = 2; // keystrokes
+    Resize resize = 3;
+  }
+}
+
+//problems 
+enum EndReason {
+  END_REASON_UNSPECIFIED = 0;
+  END_REASON_EXIT = 1; // shell exited; the session stays until Destroy
+  END_REASON_OOM = 2; // out of memory
+  END_REASON_EXPIRED = 3; // deadline passed;
+  END_REASON_DESTROYED = 4; // Destroy was called; the session is gone
+}
+
+message AttachEnd { 
+  EndReason reason = 1;
+  int32 exit_code = 2;
+}
+
+message AttachResponse {
+  oneof msg {
+    bytes data = 1; // terminal output
+    AttachEnd end = 2;
+  }
+}
+
+// Check
+
+message Check {
+  oneof kind {
+    FileExists file_exists = 1;
+    FileContains file_contains = 2;
+    UserExists user_exists = 3;
+    GroupMember group_member = 4; 
+    ProcessRunning process_running = 5; // true if any process has this substring in its command line
+    PortListening port_listening = 6; //there is some process listening on this port on /proc/pid/net/tcp
+    Script script = 7; // scripts exits with 0 for pass
+  }
+}
+
+message FileExists {
+  string path = 1;
+}
+
+message FileContains {
+  string path = 1;
+  string substring = 2;
+}
+
+message UserExists {
+  string name = 1;
+}
+
+message GroupMember {
+  string user = 1;
+  string group = 2;
+}
+
+message ProcessRunning {
+  string cmdline_contains = 1;
+}
+
+message PortListening {
+  uint32 port = 1;
+}
+
+// Runs inside the sandbox, so its result is untrusted
+// we can maybe have a fork bomb here, so we limit the timeout and the daemon kills it if it runs too long
+message Script {
+  string source = 1;
+  uint32 timeout_ms = 2; // capped by the daemon
+}
+
+message CheckRequest {
+  string session_id = 1;
+  repeated Check checks = 2;
+}
+
+message CheckResult {
+  bool passed = 1;
+  string message = 2; // shown to the user
+  bool untrusted = 3; // true when verified from inside the sandbox
+}
+
+message CheckResponse {
+  repeated CheckResult results = 1; // same order as CheckRequest.checks
+}
+
+// Stats
+
+message StatsRequest {
+  string session_id = 1;
+}
+
+message StatsResponse {
+  uint64 cpu_usage_usec = 1;
+  uint64 memory_bytes = 2;
+  uint32 pids = 3;
+}
+
+// List
+
+message ListRequest {}
+
+message ListResponse {
+  repeated string session_ids = 1;
+}
+
+// Destroy
+
+message DestroyRequest {
+  string session_id = 1;
+}
+
+message DestroyResponse {}
