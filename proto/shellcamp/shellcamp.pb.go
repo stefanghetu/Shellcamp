@@ -125,9 +125,9 @@ type EndReason int32
 const (
 	EndReason_END_REASON_UNSPECIFIED EndReason = 0
 	EndReason_END_REASON_EXIT        EndReason = 1 // shell exited; the session stays until Destroy
-	EndReason_END_REASON_OOM         EndReason = 2
-	EndReason_END_REASON_EXPIRED     EndReason = 3
-	EndReason_END_REASON_DESTROYED   EndReason = 4
+	EndReason_END_REASON_OOM         EndReason = 2 // out of memory
+	EndReason_END_REASON_EXPIRED     EndReason = 3 // deadline passed;
+	EndReason_END_REASON_DESTROYED   EndReason = 4 // Destroy was called; the session is gone
 )
 
 // Enum value maps for EndReason.
@@ -845,15 +845,15 @@ type Check_GroupMember struct {
 }
 
 type Check_ProcessRunning struct {
-	ProcessRunning *ProcessRunning `protobuf:"bytes,5,opt,name=process_running,json=processRunning,proto3,oneof"`
+	ProcessRunning *ProcessRunning `protobuf:"bytes,5,opt,name=process_running,json=processRunning,proto3,oneof"` // true if any process has this substring in its command line
 }
 
 type Check_PortListening struct {
-	PortListening *PortListening `protobuf:"bytes,6,opt,name=port_listening,json=portListening,proto3,oneof"`
+	PortListening *PortListening `protobuf:"bytes,6,opt,name=port_listening,json=portListening,proto3,oneof"` // something listens on this TCP port (v4 or v6)
 }
 
 type Check_Script struct {
-	Script *Script `protobuf:"bytes,7,opt,name=script,proto3,oneof"`
+	Script *Script `protobuf:"bytes,7,opt,name=script,proto3,oneof"` // scripts exits with 0 for pass
 }
 
 func (*Check_FileExists) isCheck_Kind() {}
@@ -1150,7 +1150,8 @@ func (x *PortListening) GetPort() uint32 {
 	return 0
 }
 
-// Runs inside the sandbox, so its result is untrusted.
+// Runs inside the sandbox, so its result is untrusted
+// we can maybe have a fork bomb here, so we limit the timeout and the daemon kills it if it runs too long
 type Script struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Source        string                 `protobuf:"bytes,1,opt,name=source,proto3" json:"source,omitempty"`
