@@ -83,7 +83,6 @@ message AttachRequest {
   }
 }
 
-//problems 
 enum EndReason {
   END_REASON_UNSPECIFIED = 0;
   END_REASON_EXIT = 1; // shell exited; the session stays until Destroy
@@ -92,7 +91,7 @@ enum EndReason {
   END_REASON_DESTROYED = 4; // Destroy was called; the session is gone
 }
 
-message AttachEnd { 
+message AttachEnd {
   EndReason reason = 1;
   int32 exit_code = 2;
 }
@@ -111,9 +110,9 @@ message Check {
     FileExists file_exists = 1;
     FileContains file_contains = 2;
     UserExists user_exists = 3;
-    GroupMember group_member = 4; 
+    GroupMember group_member = 4;
     ProcessRunning process_running = 5; // true if any process has this substring in its command line
-    PortListening port_listening = 6; //there is some process listening on this port on /proc/pid/net/tcp
+    PortListening port_listening = 6; // something listens on this TCP port (v4 or v6)
     Script script = 7; // scripts exits with 0 for pass
   }
 }
