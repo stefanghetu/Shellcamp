@@ -28,6 +28,7 @@ import (
 const usage = `usage: sandboxctl [-socket path] <command>
   create <id> [-image alpine] [-mem 256] [-cpu 1000] [-pids 256] [-ttl 1h] [-syslab]
   attach <id> [-ro]      Ctrl-] detaches
+  check <id> '<json>'   e.g. '{"checks":[{"portListening":{"port":80}}]}'
   stats <id>
   ls
   rm <id>`
@@ -98,6 +99,13 @@ func run(c pb.SandboxServiceClient, cmd string, args []string) error {
 		return show(c.Create(ctx, req))
 	case "attach":
 		return attach(ctx, c, id, *ro)
+	case "check":
+		req := &pb.CheckRequest{}
+		if err := protojson.Unmarshal([]byte(fs.Arg(0)), req); err != nil {
+			return err
+		}
+		req.SessionId = id
+		return show(c.Check(ctx, req))
 	case "rm":
 		return show(c.Destroy(ctx, &pb.DestroyRequest{SessionId: id}))
 	case "stats":

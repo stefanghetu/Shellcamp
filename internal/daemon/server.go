@@ -16,6 +16,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/ursus161/shellcamp/internal/sandbox"
+	"github.com/ursus161/shellcamp/internal/sandbox/checks"
 	pb "github.com/ursus161/shellcamp/proto/shellcamp"
 )
 
@@ -42,7 +43,7 @@ func (s *session) finish(end *pb.AttachEnd) {
 }
 
 type Server struct {
-	pb.UnimplementedSandboxServiceServer // Check stays unimplemented until the checks package lands
+	pb.UnimplementedSandboxServiceServer // keeps the server compiling when the proto grows
 
 	d           sandbox.Driver
 	maxSessions int
@@ -246,6 +247,17 @@ func (s *Server) Attach(stream grpc.BidiStreamingServer[pb.AttachRequest, pb.Att
 			return stream.Context().Err()
 		}
 	}
+}
+
+func (s *Server) Check(ctx context.Context, req *pb.CheckRequest) (*pb.CheckResponse, error) {
+	if _, err := s.get(req.SessionId); err != nil {
+		return nil, err
+	}
+	res, err := checks.Run(ctx, s.d, req.SessionId, req.Checks)
+	if err != nil {
+		return nil, grpcErr(err)
+	}
+	return &pb.CheckResponse{Results: res}, nil
 }
 
 func (s *Server) Stats(req *pb.StatsRequest, stream grpc.ServerStreamingServer[pb.StatsResponse]) error {
