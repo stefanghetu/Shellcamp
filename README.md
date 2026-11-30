@@ -49,6 +49,16 @@ Linux kernel >= 5.14 with cgroup v2 for the native runtime. Other platforms can 
 make tools   # buf, protoc-gen-go, protoc-gen-go-grpc
 make         # lint + generate Go code from proto/
 make test    # vet + tests (Docker tests need a running Docker and the alpine image)
+make daemon  # build and run shellcampd on $XDG_RUNTIME_DIR/shellcamp/shellcampd.sock
+```
+
+With the daemon running, drive it by hand:
+
+```
+alias sc="bin/sandboxctl -socket $XDG_RUNTIME_DIR/shellcamp/shellcampd.sock"
+sc create s1 && sc attach s1   # Ctrl-] detaches, the session stays
+sc check s1 '{"checks":[{"portListening":{"port":80}}]}'
+sc rm s1
 ```
 
 ## Layout
@@ -56,3 +66,6 @@ make test    # vet + tests (Docker tests need a running Docker and the alpine im
 - `proto/`: the api <-> shellcampd contract and its generated Go code
 - `internal/sandbox/`: the `Driver` interface every runtime implements
 - `internal/sandbox/docker/`: the Docker driver, the fallback runtime
+- `internal/sandbox/checks/`: lab step checks, shared by every driver
+- `internal/daemon/`: the gRPC server: sessions, scrollback, deadlines
+- `cmd/shellcampd/`, `cmd/sandboxctl/`: the daemon and its dev CLI
