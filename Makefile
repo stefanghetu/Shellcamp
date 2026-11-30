@@ -1,9 +1,15 @@
-.PHONY: proto test tools
+.PHONY: proto build daemon test tools
 
 # Needs buf, protoc-gen-go and protoc-gen-go-grpc on PATH (make tools).
 proto:
 	buf lint
 	buf generate
+
+build:
+	go build -o bin/ ./cmd/...
+
+daemon: build
+	bin/shellcampd -driver docker -socket $(XDG_RUNTIME_DIR)/shellcamp/shellcampd.sock
 
 test:
 	go vet ./...

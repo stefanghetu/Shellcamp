@@ -9,7 +9,7 @@ import (
 	"time"
 )
 
-var ErrNotFound = errors.New("sandbox not found")
+var ErrNotFound = errors.New("not found")
 
 type Profile int
 
