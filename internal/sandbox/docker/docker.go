@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 
 	"github.com/containerd/errdefs"
 	"github.com/moby/moby/api/types/container"
@@ -32,7 +33,7 @@ func New() (*Driver, error) {
 	return &Driver{c: c}, nil
 }
 
-func name(id string) string { return "shellcamp-s-" + id } 
+func name(id string) string { return "shellcamp-s-" + id }
 
 func (d *Driver) Create(ctx context.Context, s sandbox.Spec) error {
 	if s.Limits.MemoryMB == 0 || s.Limits.CPUMillis == 0 || s.Limits.Pids == 0 {
@@ -52,7 +53,7 @@ func (d *Driver) Create(ctx context.Context, s sandbox.Spec) error {
 		},
 	}
 	if s.Profile == sandbox.ProfileSyslab {
-		hc.CapAdd = []string{"SYS_PTRACE"} 
+		hc.CapAdd = []string{"SYS_PTRACE"}
 		hc.SecurityOpt = append(hc.SecurityOpt, "seccomp=unconfined")
 	}
 	// shortcut: TmpfsMB ignored, the writable layer is unbounded; fine for a dev fallback.
@@ -67,7 +68,7 @@ func (d *Driver) Create(ctx context.Context, s sandbox.Spec) error {
 		HostConfig: hc,
 	})
 	if err != nil && !errdefs.IsConflict(err) { // conflict = already created, Create is idempotent
-		return err
+		return notFound(err) // missing image
 	}
 	if _, err = d.c.ContainerStart(ctx, name(s.ID), client.ContainerStartOptions{}); err != nil {
 		d.Destroy(context.WithoutCancel(ctx), s.ID)
@@ -117,7 +118,7 @@ func (d *Driver) Stats(ctx context.Context, id string) (sandbox.Stats, error) {
 
 func notFound(err error) error {
 	if errdefs.IsNotFound(err) {
-		return sandbox.ErrNotFound
+		return fmt.Errorf("%w: %v", sandbox.ErrNotFound, err) // keep docker's detail, e.g. which image
 	}
 	return err
 }
