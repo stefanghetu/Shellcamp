@@ -1,0 +1,19 @@
+services:
+  db:
+    image: postgres:16
+    container_name: shellcamp-db
+    environment:
+      POSTGRES_USER: shellcamp
+      POSTGRES_PASSWORD: shellcamp
+      POSTGRES_DB: shellcamp
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U shellcamp"]
+      interval: 5s
+      retries: 5
+
+volumes:
+  pgdata:
