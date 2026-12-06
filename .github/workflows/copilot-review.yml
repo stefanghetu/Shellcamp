@@ -1,0 +1,21 @@
+name: copilot review
+
+# Comment "review this please" on a PR to have Copilot review it. Only ursus161 can trigger it.
+on:
+  issue_comment:
+    types: [created]
+
+jobs:
+  request:
+    if: >-
+      github.event.issue.pull_request &&
+      github.event.comment.user.login == 'ursus161' &&
+      contains(github.event.comment.body, 'review this please')
+    runs-on: ubuntu-latest
+    steps:
+      # The default Actions token can't request Copilot; a PAT from a Copilot user can.
+      - env:
+          GH_TOKEN: ${{ secrets.COPILOT_REVIEW_TOKEN }}
+        run: |
+          gh api -X POST repos/${{ github.repository }}/pulls/${{ github.event.issue.number }}/requested_reviewers \
+            -f 'reviewers[]=copilot-pull-request-reviewer[bot]'
