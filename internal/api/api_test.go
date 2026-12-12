@@ -1,0 +1,160 @@
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/gin-gonic/gin"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/test/bufconn"
+
+	pb "github.com/ursus161/shellcamp/proto/shellcamp"
+)
+
+func TestTickets(t *testing.T) {
+	ts := newTickets()
+	k := ts.issue("s1")
+	if ts.take(k, "s2") {
+		t.Fatal("ticket accepted for another session")
+	}
+	k = ts.issue("s1")
+	if !ts.take(k, "s1") {
+		t.Fatal("fresh ticket rejected")
+	}
+	if ts.take(k, "s1") {
+		t.Fatal("ticket accepted twice")
+	}
+	k = ts.issue("s1")
+	ts.m[k] = ticket{session: "s1", exp: time.Now().Add(-time.Second)}
+	if ts.take(k, "s1") {
+		t.Fatal("expired ticket accepted")
+	}
+}
+
+// fakeDaemon echoes keystrokes, reports the start and the resize, then ends the shell on "exit".
+type fakeDaemon struct {
+	pb.UnimplementedSandboxServiceServer
+	starts chan *pb.AttachStart
+}
+
+func (f *fakeDaemon) Create(context.Context, *pb.CreateRequest) (*pb.CreateResponse, error) {
+	return &pb.CreateResponse{}, nil
+}
+
+func (f *fakeDaemon) Destroy(context.Context, *pb.DestroyRequest) (*pb.DestroyResponse, error) {
+	return &pb.DestroyResponse{}, nil
+}
+
+func (f *fakeDaemon) Attach(st grpc.BidiStreamingServer[pb.AttachRequest, pb.AttachResponse]) error {
+	req, err := st.Recv()
+	if err != nil {
+		return err
+	}
+	f.starts <- req.GetStart()
+	for {
+		req, err := st.Recv()
+		if err != nil {
+			return err
+		}
+		var out []byte
+		if r := req.GetResize(); r != nil {
+			out = []byte(strings.Repeat("r", int(r.Cols)))
+		} else if string(req.GetData()) == "exit" {
+			return st.Send(&pb.AttachResponse{Msg: &pb.AttachResponse_End{End: &pb.AttachEnd{Reason: pb.EndReason_END_REASON_EXIT, ExitCode: 3}}})
+		} else {
+			out = req.GetData()
+		}
+		if err := st.Send(&pb.AttachResponse{Msg: &pb.AttachResponse_Data{Data: out}}); err != nil {
+			return err
+		}
+	}
+}
+
+func post(t *testing.T, url string, into any) {
+	resp, err := http.Post(url, "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		t.Fatalf("POST %s: %s", url, resp.Status)
+	}
+	json.NewDecoder(resp.Body).Decode(into)
+}
+
+func TestTerminal(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	f := &fakeDaemon{starts: make(chan *pb.AttachStart, 1)}
+	lis := bufconn.Listen(1 << 20)
+	gs := grpc.NewServer()
+	pb.RegisterSandboxServiceServer(gs, f)
+	go gs.Serve(lis)
+	t.Cleanup(gs.Stop)
+	conn, err := grpc.NewClient("passthrough:///bufnet",
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }),
+		grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	srv := httptest.NewServer(New(pb.NewSandboxServiceClient(conn)).Handler(nil))
+	t.Cleanup(srv.Close)
+	ctx := t.Context()
+
+	var sess struct{ ID string }
+	post(t, srv.URL+"/api/v1/labs/1/sessions", &sess)
+	var again struct{ ID string }
+	post(t, srv.URL+"/api/v1/labs/1/sessions", &again)
+	if again.ID != sess.ID {
+		t.Fatalf("second create gave %q, want the active %q", again.ID, sess.ID)
+	}
+	var tk struct{ Ticket string }
+	post(t, srv.URL+"/api/v1/sessions/"+sess.ID+"/ticket", &tk)
+
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/api/v1/sessions/" + sess.ID + "/terminal?cols=100&rows=30&ticket="
+	if _, _, err := websocket.Dial(ctx, wsURL+tk.Ticket, &websocket.DialOptions{HTTPHeader: http.Header{"Origin": {"http://evil.example"}}}); err == nil {
+		t.Fatal("cross-origin upgrade accepted")
+	}
+	post(t, srv.URL+"/api/v1/sessions/"+sess.ID+"/ticket", &tk) // the rejected dial used the last one up
+	ws, _, err := websocket.Dial(ctx, wsURL+tk.Ticket, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	if _, _, err := websocket.Dial(ctx, wsURL+tk.Ticket, nil); err == nil {
+		t.Fatal("ticket reused")
+	}
+
+	if s := <-f.starts; s.SessionId != sess.ID || s.Mode != pb.AttachMode_ATTACH_MODE_RW || s.Cols != 100 || s.Rows != 30 {
+		t.Fatalf("start = %v", s)
+	}
+	expect := func(typ websocket.MessageType, want string) {
+		t.Helper()
+		got, p, err := ws.Read(ctx)
+		if err != nil || got != typ || string(p) != want {
+			t.Fatalf("read = %v %q %v, want %v %q", got, p, err, typ, want)
+		}
+	}
+	ws.Write(ctx, websocket.MessageBinary, []byte("ls\r"))
+	expect(websocket.MessageBinary, "ls\r")
+	ws.Write(ctx, websocket.MessageText, []byte(`{"type":"resize","cols":4,"rows":2}`))
+	expect(websocket.MessageBinary, "rrrr")
+	ws.Write(ctx, websocket.MessageBinary, []byte("exit"))
+	expect(websocket.MessageText, `{"exit_code":3,"reason":"exit","type":"end"}`+"\n")
+	if _, _, err := ws.Read(ctx); websocket.CloseStatus(err) != websocket.StatusNormalClosure {
+		t.Fatalf("after end: %v", err)
+	}
+
+	post(t, srv.URL+"/api/v1/labs/1/sessions", &again)
+	if again.ID == sess.ID {
+		t.Fatal("ended session handed out again")
+	}
+}

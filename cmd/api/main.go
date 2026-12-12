@@ -1,0 +1,30 @@
+// api serves the browser: REST, the terminal WebSocket and the player page.
+package main
+
+import (
+	"flag"
+	"log"
+	"net/http"
+	"os"
+	"path/filepath"
+
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+
+	"github.com/ursus161/shellcamp/internal/api"
+	pb "github.com/ursus161/shellcamp/proto/shellcamp"
+	"github.com/ursus161/shellcamp/web/player"
+)
+
+func main() {
+	addr := flag.String("addr", ":8080", "HTTP listen address")
+	socket := flag.String("daemon-socket", filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "shellcamp/shellcampd.sock"), "shellcampd unix socket")
+	flag.Parse()
+	conn, err := grpc.NewClient("unix:"+*socket, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer conn.Close()
+	log.Printf("listening on %s, daemon %s", *addr, *socket)
+	log.Fatal(http.ListenAndServe(*addr, api.New(pb.NewSandboxServiceClient(conn)).Handler(player.Index)))
+}

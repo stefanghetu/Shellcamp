@@ -1,0 +1,219 @@
+// package api serves the REST and WebSocket front of shellcamp and keeps the
+// session policy; shellcampd only runs what api asks for.
+package api
+
+import (
+	"context"
+	"encoding/json"
+	"log"
+	"net/http"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/coder/websocket"
+	"github.com/coder/websocket/wsjson"
+	"github.com/gin-gonic/gin"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+	"google.golang.org/protobuf/types/known/timestamppb"
+
+	pb "github.com/ursus161/shellcamp/proto/shellcamp"
+)
+
+const (
+	sessionTTL = 2 * time.Hour
+	retryAfter = "30" // seconds, when the daemon is full
+)
+
+// shortcut: one fixed dev user, replace with the JWT subject once auth lands.
+const devUser = "dev"
+
+type session struct {
+	user     string
+	deadline time.Time
+}
+
+type Server struct {
+	daemon  pb.SandboxServiceClient
+	tickets *tickets
+
+	// shortcut: in-memory sessions are lost on restart, replace with the DB table `sessions` once it lands.
+	mu       sync.Mutex // also serializes creates, so a user cannot get two sessions
+	sessions map[string]session
+}
+
+func New(daemon pb.SandboxServiceClient) *Server {
+	return &Server{daemon: daemon, tickets: newTickets(), sessions: map[string]session{}}
+}
+
+func (s *Server) Handler(index []byte) http.Handler {
+	r := gin.Default()
+	r.GET("/", func(c *gin.Context) { c.Data(http.StatusOK, "text/html; charset=utf-8", index) })
+	v1 := r.Group("/api/v1")
+	v1.POST("/labs/:id/sessions", s.create)
+	v1.POST("/sessions/:id/ticket", s.ticket)
+	v1.GET("/sessions/:id/terminal", s.terminal)
+	v1.DELETE("/sessions/:id", s.destroy)
+	return r
+}
+
+func errJSON(c *gin.Context, code int, msg string) {
+	c.AbortWithStatusJSON(code, gin.H{"error": msg})
+}
+
+// owned reports whether id is a live session of user.
+func (s *Server) owned(id, user string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sess, ok := s.sessions[id]
+	return ok && sess.user == user && time.Now().Before(sess.deadline)
+}
+
+// shortcut: the lab id is ignored and every lab runs alpine, read image and limits from the labs table once it is wired.
+func (s *Server) create(c *gin.Context) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, sess := range s.sessions {
+		if sess.user == devUser && time.Now().Before(sess.deadline) {
+			c.JSON(http.StatusOK, gin.H{"id": id})
+			return
+		}
+	}
+	id := randHex(16)
+	deadline := time.Now().Add(sessionTTL)
+	_, err := s.daemon.Create(c, &pb.CreateRequest{
+		SessionId: id,
+		Image:     "alpine",
+		Limits:    &pb.Limits{MemoryMb: 256, CpuMillis: 1000, Pids: 256},
+		Deadline:  timestamppb.New(deadline),
+	})
+	if status.Code(err) == codes.ResourceExhausted {
+		c.Header("Retry-After", retryAfter)
+		errJSON(c, http.StatusServiceUnavailable, "no free sandboxes, try again later")
+		return
+	}
+	if err != nil {
+		log.Printf("create %s: %v", id, err)
+		errJSON(c, http.StatusBadGateway, "could not start the sandbox")
+		return
+	}
+	s.sessions[id] = session{user: devUser, deadline: deadline}
+	c.JSON(http.StatusCreated, gin.H{"id": id})
+}
+
+func (s *Server) ticket(c *gin.Context) {
+	id := c.Param("id")
+	if !s.owned(id, devUser) {
+		errJSON(c, http.StatusNotFound, "unknown session")
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ticket": s.tickets.issue(id)})
+}
+
+func (s *Server) destroy(c *gin.Context) {
+	id := c.Param("id")
+	if !s.owned(id, devUser) {
+		errJSON(c, http.StatusNotFound, "unknown session")
+		return
+	}
+	if err := s.forget(c, id); err != nil {
+		log.Printf("destroy %s: %v", id, err)
+		errJSON(c, http.StatusBadGateway, "could not destroy the sandbox")
+		return
+	}
+	c.Status(http.StatusNoContent)
+}
+
+func (s *Server) forget(ctx context.Context, id string) error {
+	s.mu.Lock()
+	delete(s.sessions, id)
+	s.mu.Unlock()
+	_, err := s.daemon.Destroy(context.WithoutCancel(ctx), &pb.DestroyRequest{SessionId: id})
+	return err
+}
+
+func dim(c *gin.Context, key string) uint32 {
+	n, _ := strconv.ParseUint(c.Query(key), 10, 16)
+	return uint32(n)
+}
+
+// terminal proxies a WebSocket to the daemon's Attach: binary frames carry
+// terminal bytes both ways, text frames carry JSON control messages.
+func (s *Server) terminal(c *gin.Context) {
+	id := c.Param("id")
+	if !s.tickets.take(c.Query("ticket"), id) {
+		errJSON(c, http.StatusUnauthorized, "bad or expired ticket")
+		return
+	}
+	ws, err := websocket.Accept(c.Writer, c.Request, nil) // nil options: Origin must match Host
+	if err != nil {
+		return // Accept already answered
+	}
+	defer ws.CloseNow()
+	ctx, cancel := context.WithCancel(c.Request.Context())
+	defer cancel()
+
+	st, err := s.daemon.Attach(ctx)
+	if err == nil {
+		err = st.Send(&pb.AttachRequest{Msg: &pb.AttachRequest_Start{Start: &pb.AttachStart{
+			SessionId: id, Mode: pb.AttachMode_ATTACH_MODE_RW, Cols: dim(c, "cols"), Rows: dim(c, "rows"),
+		}}})
+	}
+	if err != nil {
+		ws.Close(websocket.StatusInternalError, "daemon unavailable")
+		return
+	}
+
+	go func() {
+		defer cancel()
+		for {
+			typ, p, err := ws.Read(ctx)
+			if err != nil {
+				return
+			}
+			if typ == websocket.MessageBinary {
+				err = st.Send(&pb.AttachRequest{Msg: &pb.AttachRequest_Data{Data: p}})
+			} else {
+				var m struct {
+					Type       string
+					Cols, Rows uint16
+				}
+				if json.Unmarshal(p, &m) == nil && m.Type == "resize" && m.Cols > 0 && m.Rows > 0 {
+					err = st.Send(&pb.AttachRequest{Msg: &pb.AttachRequest_Resize{Resize: &pb.Resize{Cols: uint32(m.Cols), Rows: uint32(m.Rows)}}})
+				}
+			}
+			if err != nil {
+				return
+			}
+		}
+	}()
+
+	for {
+		m, err := st.Recv()
+		if status.Code(err) == codes.NotFound { // gone while api still listed it, e.g. the daemon restarted
+			m, err = &pb.AttachResponse{Msg: &pb.AttachResponse_End{End: &pb.AttachEnd{Reason: pb.EndReason_END_REASON_DESTROYED}}}, nil
+		}
+		if err != nil {
+			ws.Close(websocket.StatusInternalError, "terminal stream lost")
+			return
+		}
+		if end := m.GetEnd(); end != nil {
+			// the shell is gone for good, so the next Start gets a fresh sandbox
+			if err := s.forget(ctx, id); err != nil {
+				log.Printf("destroy %s: %v", id, err)
+			}
+			wsjson.Write(ctx, ws, gin.H{
+				"type":      "end",
+				"reason":    strings.ToLower(strings.TrimPrefix(end.Reason.String(), "END_REASON_")),
+				"exit_code": end.ExitCode,
+			})
+			ws.Close(websocket.StatusNormalClosure, "")
+			return
+		}
+		if err := ws.Write(ctx, websocket.MessageBinary, m.GetData()); err != nil {
+			return
+		}
+	}
+}

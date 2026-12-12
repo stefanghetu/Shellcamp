@@ -1,4 +1,4 @@
-.PHONY: proto build daemon test tools db-up db-down migrate-up migrate-down migrate-new db-psql
+.PHONY: proto build daemon api test tools db-up db-down migrate-up migrate-down migrate-new db-psql
 
 # Needs buf, protoc-gen-go and protoc-gen-go-grpc on PATH (make tools).
 proto:
@@ -10,6 +10,9 @@ build:
 
 daemon: build
 	bin/shellcampd -driver docker -socket $(XDG_RUNTIME_DIR)/shellcamp/shellcampd.sock
+
+api: build
+	bin/api -addr :8080 -daemon-socket $(XDG_RUNTIME_DIR)/shellcamp/shellcampd.sock
 
 test:
 	go vet ./...

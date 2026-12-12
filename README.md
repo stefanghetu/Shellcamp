@@ -61,6 +61,8 @@ sc check s1 '{"checks":[{"portListening":{"port":80}}]}'
 sc rm s1
 ```
 
+For the terminal in the browser, run `make api` next to the daemon and open http://localhost:8080, then press Start. No login yet: every request is the same dev user.
+
 ## Layout
 
 - `proto/`: the api <-> shellcampd contract and its generated Go code
@@ -68,4 +70,7 @@ sc rm s1
 - `internal/sandbox/docker/`: the Docker driver, the fallback runtime
 - `internal/sandbox/checks/`: lab step checks, shared by every driver
 - `internal/daemon/`: the gRPC server: sessions, scrollback, deadlines
+- `internal/api/`: REST, the terminal WebSocket proxy, session policy
+- `web/player/`: the browser terminal page, embedded into api
 - `cmd/shellcampd/`, `cmd/sandboxctl/`: the daemon and its dev CLI
+- `cmd/api/`: the api server
