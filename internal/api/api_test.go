@@ -15,7 +15,9 @@ import (
 	"github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 
 	pb "github.com/ursus161/shellcamp/proto/shellcamp"
@@ -48,9 +50,23 @@ type fakeDaemon struct {
 	slow     chan struct{} // when set, Create reports on creating and waits for it to close
 	creating chan struct{}
 
+	stats     []*pb.StatsResponse // nil: Stats is unimplemented, as on the native driver
 	list      []string
 	mu        sync.Mutex
 	destroyed []string
+}
+
+func (f *fakeDaemon) Stats(_ *pb.StatsRequest, st grpc.ServerStreamingServer[pb.StatsResponse]) error {
+	if f.stats == nil {
+		return status.Error(codes.Unimplemented, "no stats")
+	}
+	for _, m := range f.stats {
+		if err := st.Send(m); err != nil {
+			return err
+		}
+	}
+	<-st.Context().Done()
+	return nil
 }
 
 func (f *fakeDaemon) List(context.Context, *pb.ListRequest) (*pb.ListResponse, error) {
@@ -238,5 +254,32 @@ func TestReconcile(t *testing.T) {
 	slices.Sort(f.destroyed)
 	if !slices.Equal(f.destroyed, []string{"expired", "orphan"}) {
 		t.Fatalf("destroyed = %v, want expired and orphan", f.destroyed)
+	}
+}
+
+func TestStats(t *testing.T) {
+	f := &fakeDaemon{starts: make(chan *pb.AttachStart, 1), stats: []*pb.StatsResponse{
+		{CpuUsageUsec: 1500, MemoryBytes: 4 << 20, Pids: 3},
+		{CpuUsageUsec: 2500, MemoryBytes: 5 << 20, Pids: 4},
+	}}
+	_, srv := serve(t, f)
+	ctx := t.Context()
+	var sess struct{ ID string }
+	post(t, srv.URL+"/api/v1/labs/1/sessions", &sess)
+	var tk struct{ Ticket string }
+	post(t, srv.URL+"/api/v1/sessions/"+sess.ID+"/ticket", &tk)
+	ws, _, err := websocket.Dial(ctx, "ws"+strings.TrimPrefix(srv.URL, "http")+"/api/v1/sessions/"+sess.ID+"/terminal?ticket="+tk.Ticket, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ws.CloseNow()
+	for _, want := range []string{
+		`{"cpu_usec":1500,"memory_bytes":4194304,"pids":3,"type":"stats"}`,
+		`{"cpu_usec":2500,"memory_bytes":5242880,"pids":4,"type":"stats"}`,
+	} {
+		typ, p, err := ws.Read(ctx)
+		if err != nil || typ != websocket.MessageText || strings.TrimSpace(string(p)) != want {
+			t.Fatalf("read = %v %q %v, want %s", typ, p, err, want)
+		}
 	}
 }

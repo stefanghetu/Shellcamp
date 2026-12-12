@@ -198,8 +198,20 @@ func dim(c *gin.Context, key string) uint32 {
 	return uint32(n)
 }
 
+// stats forwards the daemon's usage samples as text frames until ctx ends.
+// Any error, e.g. a driver without stats, just stops them: the terminal goes on.
+func (s *Server) stats(ctx context.Context, ws *websocket.Conn, id string) {
+	st, err := s.daemon.Stats(ctx, &pb.StatsRequest{SessionId: id})
+	for err == nil {
+		var m *pb.StatsResponse
+		if m, err = st.Recv(); err == nil {
+			err = wsjson.Write(ctx, ws, gin.H{"type": "stats", "cpu_usec": m.CpuUsageUsec, "memory_bytes": m.MemoryBytes, "pids": m.Pids})
+		}
+	}
+}
+
 // terminal proxies a WebSocket to the daemon's Attach: binary frames carry
-// terminal bytes both ways, text frames carry JSON control messages.
+// terminal bytes both ways, text frames carry JSON control messages and stats.
 func (s *Server) terminal(c *gin.Context) {
 	id := c.Param("id")
 	if !s.tickets.take(c.Query("ticket"), id) {
@@ -226,6 +238,7 @@ func (s *Server) terminal(c *gin.Context) {
 		return
 	}
 
+	go s.stats(ctx, ws, id)
 	go func() {
 		defer cancel()
 		for {

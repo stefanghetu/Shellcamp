@@ -11,10 +11,11 @@
   body { display: flex; flex-direction: column; }
   header { padding: 8px; display: flex; gap: 12px; align-items: center; }
   #term { flex: 1; min-height: 0; }
+  #stats { margin-left: auto; color: #888; font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body>
-<header><button id="start">Start</button><span id="status" role="status"></span></header>
+<header><button id="start">Start</button><span id="status" role="status"></span><span id="stats"></span></header>
 <div id="term"></div>
 <script>
 const term = new Terminal();
@@ -27,7 +28,8 @@ addEventListener('resize', () => fit.fit());
 const startBtn = document.getElementById('start');
 const say = s => document.getElementById('status').textContent = s;
 const enc = new TextEncoder();
-let sid, ws, ended, retry;
+const showStats = s => document.getElementById('stats').textContent = s;
+let sid, ws, ended, retry, prev;
 
 term.onData(d => ws?.readyState === WebSocket.OPEN && ws.send(enc.encode(d)));
 term.onResize(({cols, rows}) => ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify({type: 'resize', cols, rows})));
@@ -52,6 +54,7 @@ startBtn.onclick = async () => {
 function finish(msg) {
   ended = true;
   say(msg);
+  showStats('');
   startBtn.disabled = false;
   term.blur();
 }
@@ -70,10 +73,17 @@ async function connect() {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   ws = new WebSocket(`${proto}://${location.host}/api/v1/sessions/${sid}/terminal?ticket=${ticket}&cols=${term.cols}&rows=${term.rows}`);
   ws.binaryType = 'arraybuffer';
-  ws.onopen = () => { retry = 0; term.reset(); term.focus(); say('connected'); };
+  ws.onopen = () => { retry = 0; prev = null; term.reset(); term.focus(); say('connected'); };
   ws.onmessage = e => {
     if (typeof e.data !== 'string') return term.write(new Uint8Array(e.data));
     const m = JSON.parse(e.data);
+    if (m.type === 'stats') {
+      const now = performance.now();
+      // CPU% from the usage delta over wall time: usec / (ms * 1000) * 100
+      const cpu = prev ? `${((m.cpu_usec - prev.cpu) / ((now - prev.t) * 10)).toFixed(0)}%` : '...';
+      prev = {cpu: m.cpu_usec, t: now};
+      return showStats(`CPU ${cpu} · mem ${(m.memory_bytes / 2 ** 20).toFixed(1)} MB · pids ${m.pids}`);
+    }
     if (m.type === 'end') finish(m.reason === 'exit' ? `shell exited with code ${m.exit_code}` : `session ended: ${m.reason}`);
   };
   ws.onclose = () => { if (!ended) reconnect(); };
