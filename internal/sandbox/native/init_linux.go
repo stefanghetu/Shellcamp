@@ -44,15 +44,15 @@ func Init() error {
 	var mu sync.Mutex // holds pty before exit for the same pid
 	shells := map[int]bool{}
 	sigs := make(chan os.Signal, 1)
-	// Go exits on these by default; as PID 1 that would end the sandbox
-	signal.Notify(sigs, unix.SIGCHLD, unix.SIGTERM, unix.SIGINT, unix.SIGHUP, unix.SIGQUIT, unix.SIGUSR1, unix.SIGUSR2)
+	signal.Notify(sigs, unix.SIGCHLD)
+	// Go exits on most signals, so root inside could end the sandbox with kill -ALRM 1.
+	// Caught into a channel nobody reads, not ignored: shells would inherit SIG_IGN.
+	signal.Notify(make(chan os.Signal, 1))
 	go func() {
-		for s := range sigs {
-			if s == unix.SIGCHLD {
-				mu.Lock()
-				reap(shells)
-				mu.Unlock()
-			}
+		for range sigs {
+			mu.Lock()
+			reap(shells)
+			mu.Unlock()
 		}
 	}()
 
