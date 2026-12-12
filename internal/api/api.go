@@ -92,6 +92,7 @@ func (s *Server) owned(id, user string) bool {
 
 // shortcut: the lab id is ignored and every lab runs alpine, read image and limits from the labs table once it is wired.
 func (s *Server) create(c *gin.Context) {
+	// shortcut: mu serializes creates across all users (one dev user today), move to a per-user lock or the DB partial unique index from the plan when real users land.
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id, sess := range s.sessions {
