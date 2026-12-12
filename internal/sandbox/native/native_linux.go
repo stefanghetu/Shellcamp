@@ -55,7 +55,8 @@ func New(images, state, init string) (*Driver, error) {
 	if _, err := os.Stat(init); err != nil {
 		return nil, err
 	}
-	// init chdirs into its root by path after the clone, as the sandbox's root (host gid 100000)
+	// init runs as the sandbox's root (host 100000, see Credential in start)
+	// and chdirs into its root by path after the clone: group 100000 passes
 	if err := os.MkdirAll(state, 0o710); err != nil {
 		return nil, err
 	}
@@ -201,9 +202,11 @@ func (d *Driver) start(ctx context.Context, dir, lower string, tmpfsMB uint32, c
 		UidMappings:                idMap,
 		GidMappings:                idMap,
 		GidMappingsEnableSetgroups: true, // root writes the map, so su and friends can work inside
-		Pdeathsig:                  syscall.SIGKILL,
-		UseCgroupFD:                true, // born inside its limits, no window before they apply
-		CgroupFD:                   int(cg.Fd()),
+		// host root is unmapped inside, and exec drops an unmapped uid's caps; uid 0 inside keeps them
+		Credential:  &syscall.Credential{Uid: 0, Gid: 0},
+		Pdeathsig:   syscall.SIGKILL,
+		UseCgroupFD: true, // born inside its limits, no window before they apply
+		CgroupFD:    int(cg.Fd()),
 	}
 	if err := b.cmd.Start(); err != nil {
 		b.ctl.Close()
