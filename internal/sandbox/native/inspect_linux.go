@@ -16,9 +16,12 @@ import (
 	"github.com/ursus161/shellcamp/internal/sandbox"
 )
 
-const maxFileSize = 1 << 20 // ReadFile cap
+const (
+	maxFileSize = 1 << 20  // ReadFile cap
+	maxOutput   = 64 << 10 // RunScript output cap, same as docker
+)
 
-// Every check reads the sandbox from outside: nothing here runs inside it.
+// Every check but RunScript reads the sandbox from outside: nothing here runs inside it.
 
 func (d *Driver) box(id string) (*box, error) {
 	d.mu.Lock()
@@ -119,9 +122,4 @@ func listening(proc string, pid int) ([]uint16, error) {
 		data = append(data, b...)
 	}
 	return sandbox.ParseListeningPorts(data), nil
-}
-
-// shortcut: no RunScript, it needs a run command in the init agent; script checks fail on native until then.
-func (d *Driver) RunScript(ctx context.Context, id, source string) (int, []byte, error) {
-	return 0, nil, errNotImplemented
 }

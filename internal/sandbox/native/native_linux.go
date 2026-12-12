@@ -35,8 +35,6 @@ const (
 var (
 	idMap     = []syscall.SysProcIDMap{{ContainerID: 0, HostID: hostID, Size: idCount}}
 	validName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`) // ids and images become paths
-
-	errNotImplemented = errors.New("native: not implemented yet")
 )
 
 type Driver struct {
