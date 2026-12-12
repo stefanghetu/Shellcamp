@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"slices"
 	"strings"
@@ -106,6 +107,11 @@ func (d *fakeDriver) Destroy(_ context.Context, id string) error {
 	d.destroyed = append(d.destroyed, id)
 	delete(d.live, id)
 	return nil
+}
+func (d *fakeDriver) List(context.Context) ([]string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Collect(maps.Keys(d.live)), nil
 }
 func (d *fakeDriver) inFlight() int { d.mu.Lock(); defer d.mu.Unlock(); return d.starting }
 func (d *fakeDriver) Spawn(_ context.Context, id string, _, _ uint32) (sandbox.Terminal, error) {
@@ -357,5 +363,89 @@ func TestDestroyNotBlockedByCreate(t *testing.T) {
 	release()
 	if err := <-created; err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestExpireSparesRecreated(t *testing.T) {
+	srv, d, c := setup(t, 5, 5)
+	if _, err := c.Create(t.Context(), req("s1", 200*time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	old, _ := srv.get("s1")
+	unlock, err := srv.lock(t.Context(), "s1") // a destroy holding the id while the deadline passes
+	if err != nil {
+		t.Fatal(err)
+	}
+	users := func() int { srv.mu.Lock(); defer srv.mu.Unlock(); return srv.ids["s1"].users }
+	eventually(t, func() bool { return users() == 2 }) // the fired timer waits for the id
+	// the destroy drops old and a Create re-makes s1, all before the timer gets the id
+	fresh := &session{term: old.term, out: old.out, timer: time.NewTimer(time.Hour), done: make(chan struct{}), gone: make(chan struct{})}
+	srv.mu.Lock()
+	srv.sessions["s1"] = fresh
+	srv.mu.Unlock()
+	unlock()
+	eventually(t, func() bool { _, _, l, _ := counts(srv, d); return l == 0 })
+	if got, _ := srv.get("s1"); got != fresh || d.wasDestroyed("s1") {
+		t.Fatal("the old timer destroyed the re-created session")
+	}
+}
+
+func TestCloseWaitsForCreates(t *testing.T) {
+	srv, d, c := setup(t, 5, 5)
+	release := slowCreates(d)
+	defer release()
+	created := make(chan error, 1)
+	go func() { _, err := c.Create(t.Context(), req("s1", time.Hour)); created <- err }()
+	eventually(t, func() bool { return d.inFlight() == 1 })
+	closed := make(chan error, 1)
+	go func() { closed <- srv.Close(t.Context()) }()
+	eventually(t, func() bool { srv.mu.Lock(); defer srv.mu.Unlock(); return srv.closing })
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second) // a create let through would hang in the slow driver
+	defer cancel()
+	if _, err := c.Create(ctx, req("s2", time.Hour)); status.Code(err) != codes.Unavailable {
+		t.Fatalf("create while closing: %v", err)
+	}
+	select {
+	case <-closed:
+		t.Fatal("close returned with a create in flight")
+	case <-time.After(50 * time.Millisecond):
+	}
+	release()
+	if err := <-closed; err != nil {
+		t.Fatal(err)
+	}
+	if err := srv.DestroyAll(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-created; err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, live := counts(srv, d); live != 0 {
+		t.Fatalf("live %d after close and DestroyAll", live)
+	}
+}
+
+func TestDestroyLockHonorsCtx(t *testing.T) {
+	srv, d, c := setup(t, 5, 5)
+	release := slowCreates(d)
+	defer release()
+	created := make(chan error, 1)
+	go func() { _, err := c.Create(t.Context(), req("s1", time.Hour)); created <- err }()
+	eventually(t, func() bool { return d.inFlight() == 1 })
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := srv.Destroy(ctx, &pb.DestroyRequest{SessionId: "s1"}); status.Code(err) != codes.DeadlineExceeded {
+		t.Fatalf("destroy on a held id: %v", err)
+	}
+	if el := time.Since(start); el > time.Second {
+		t.Fatalf("destroy took %v", el)
+	}
+	release()
+	if err := <-created; err != nil {
+		t.Fatal(err)
+	}
+	if n, r, l, live := counts(srv, d); n != 1 || r != 0 || l != 0 || live != 1 {
+		t.Fatalf("sessions %d, reserved %d, id locks %d, live %d", n, r, l, live)
 	}
 }
