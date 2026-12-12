@@ -164,6 +164,10 @@ func TestTerminal(t *testing.T) {
 	expect(websocket.MessageBinary, "ls\r")
 	ws.Write(ctx, websocket.MessageText, []byte(`{"type":"resize","cols":4,"rows":2}`))
 	expect(websocket.MessageBinary, "rrrr")
+	ws.SetReadLimit(1 << 20)
+	paste := strings.Repeat("x", 100<<10)
+	ws.Write(ctx, websocket.MessageBinary, []byte(paste))
+	expect(websocket.MessageBinary, paste)
 	ws.Write(ctx, websocket.MessageBinary, []byte("exit"))
 	expect(websocket.MessageText, `{"exit_code":3,"reason":"exit","type":"end"}`+"\n")
 	if _, _, err := ws.Read(ctx); websocket.CloseStatus(err) != websocket.StatusNormalClosure {

@@ -127,10 +127,14 @@ func (s *Server) destroy(c *gin.Context) {
 	c.Status(http.StatusNoContent)
 }
 
-func (s *Server) forget(ctx context.Context, id string) error {
+func (s *Server) drop(id string) {
 	s.mu.Lock()
 	delete(s.sessions, id)
 	s.mu.Unlock()
+}
+
+func (s *Server) forget(ctx context.Context, id string) error {
+	s.drop(id)
 	_, err := s.daemon.Destroy(context.WithoutCancel(ctx), &pb.DestroyRequest{SessionId: id})
 	return err
 }
@@ -153,6 +157,7 @@ func (s *Server) terminal(c *gin.Context) {
 		return // Accept already answered
 	}
 	defer ws.CloseNow()
+	ws.SetReadLimit(1 << 20) // a big paste is one frame
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	defer cancel()
 
@@ -201,16 +206,17 @@ func (s *Server) terminal(c *gin.Context) {
 			return
 		}
 		if end := m.GetEnd(); end != nil {
-			// the shell is gone for good, so the next Start gets a fresh sandbox
-			if err := s.forget(ctx, id); err != nil {
-				log.Printf("destroy %s: %v", id, err)
-			}
+			s.drop(id) // the shell is gone for good, so the next Start gets a fresh sandbox
 			wsjson.Write(ctx, ws, gin.H{
 				"type":      "end",
 				"reason":    strings.ToLower(strings.TrimPrefix(end.Reason.String(), "END_REASON_")),
 				"exit_code": end.ExitCode,
 			})
 			ws.Close(websocket.StatusNormalClosure, "")
+			// after the close: Destroy can wait on the daemon's create lock
+			if err := s.forget(ctx, id); err != nil {
+				log.Printf("destroy %s: %v", id, err)
+			}
 			return
 		}
 		if err := ws.Write(ctx, websocket.MessageBinary, m.GetData()); err != nil {
