@@ -65,9 +65,11 @@ For the terminal in the browser, run `make api` next to the daemon and open http
 
 ### Native driver
 
-Needs root. Images are directories under `-images` (default `/var/lib/shellcamp/images`), one unpacked rootfs each, owned by the sandbox UID range: host 100000-165535 is 0-65535 inside, so 100000 is root. To make `alpine` from Docker (util-linux >= 2.39; tar reports the device nodes it cannot create, that is fine):
+Needs root. Images are directories under `-images` (default `/var/lib/shellcamp/images`), one unpacked rootfs each, owned by the sandbox UID range: host 100000-165535 is 0-65535 inside, so 100000 is root. To make `alpine` from Docker (util-linux >= 2.39; tar reports the device nodes it cannot create, that is fine, but `bin/busybox` must be there afterwards). `unshare --map-users` runs `newuidmap`, so it needs the `uidmap` package and a range for root in `/etc/subuid` and `/etc/subgid`:
 
 ```
+sudo apt-get install -y uidmap
+grep -q '^root:100000:65536$' /etc/subuid || echo root:100000:65536 | sudo tee -a /etc/subuid /etc/subgid
 sudo install -d -o 100000 -g 100000 /var/lib/shellcamp/images/alpine
 c=$(docker create alpine)
 docker export $c | sudo unshare --map-users=0:100000:65536 --map-groups=0:100000:65536 \
