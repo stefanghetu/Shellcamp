@@ -12,7 +12,7 @@ daemon: build
 	bin/shellcampd -driver docker -socket $(XDG_RUNTIME_DIR)/shellcamp/shellcampd.sock
 
 api: build
-	bin/api -addr :8080 -daemon-socket $(XDG_RUNTIME_DIR)/shellcamp/shellcampd.sock
+	bin/api -daemon-socket $(XDG_RUNTIME_DIR)/shellcamp/shellcampd.sock
 
 test:
 	go vet ./...
