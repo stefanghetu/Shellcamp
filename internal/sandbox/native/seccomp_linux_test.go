@@ -32,6 +32,7 @@ func TestArchTable(t *testing.T) {
 		"keyctl": unix.SYS_KEYCTL, "add_key": unix.SYS_ADD_KEY, "request_key": unix.SYS_REQUEST_KEY,
 		"kexec_load": unix.SYS_KEXEC_LOAD, "kexec_file_load": unix.SYS_KEXEC_FILE_LOAD,
 		"init_module": unix.SYS_INIT_MODULE, "finit_module": unix.SYS_FINIT_MODULE, "delete_module": unix.SYS_DELETE_MODULE,
+		"syslog": unix.SYS_SYSLOG,
 	}
 	a, ok := arches[runtime.GOARCH]
 	if !ok {
@@ -130,6 +131,9 @@ func TestSeccompFilter(t *testing.T) {
 			}
 			if got := run(a.audit, read|0x40000000, 0); a.x32 && got != kill {
 				t.Errorf("%s: x32 read = %#x, want kill", goarch, got)
+			}
+			if got := run(a.audit, 0xffffffff, 0); got != allow {
+				t.Errorf("%s: nr -1 = %#x, want allow", goarch, got)
 			}
 		}
 	}

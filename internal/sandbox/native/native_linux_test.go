@@ -228,7 +228,7 @@ func TestNative(t *testing.T) {
 	// confinement, see harden; markers are computed so the echoed input never matches
 	term.Write([]byte(`grep CapBnd /proc/self/status; grep -E 'NoNewPrivs|Seccomp:' /proc/self/status
 unshare -U true 2>&1 | grep -q 'not permitted' && echo deny-$((40+1))
-mount -t tmpfs x /mnt 2>&1 | grep -q 'not permitted' && echo deny-$((40+2))
+mount -t tmpfs x /mnt 2>&1 | grep -qiE 'not permitted|permission denied' && echo deny-$((40+2))
 umount /proc/kcore 2>&1 | grep -q 'not permitted' && echo deny-$((40+3))
 kill -ALRM 1; sleep 1; echo alive-$((3*3))
 `))

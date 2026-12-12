@@ -22,7 +22,7 @@ var (
 	alwaysDenied = []string{
 		"bpf", "perf_event_open", "io_uring_setup", "io_uring_enter", "io_uring_register", "userfaultfd",
 		"keyctl", "add_key", "request_key", "kexec_load", "kexec_file_load",
-		"init_module", "finit_module", "delete_module",
+		"init_module", "finit_module", "delete_module", "syslog",
 	}
 	// allowed only to ProfileSyslab, with clone's CLONE_NEW* flags
 	nsDenied = []string{
@@ -48,7 +48,7 @@ var arches = map[string]arch{
 		"setns": 308, "ptrace": 101, "clone": 56, "clone3": 435, "bpf": 321, "perf_event_open": 298,
 		"io_uring_setup": 425, "io_uring_enter": 426, "io_uring_register": 427, "userfaultfd": 323,
 		"keyctl": 250, "add_key": 248, "request_key": 249, "kexec_load": 246, "kexec_file_load": 320,
-		"init_module": 175, "finit_module": 313, "delete_module": 176,
+		"init_module": 175, "finit_module": 313, "delete_module": 176, "syslog": 103,
 	}},
 	"arm64": {unix.AUDIT_ARCH_AARCH64, false, map[string]uint32{
 		"mount": 40, "umount2": 39, "fsopen": 430, "fsconfig": 431, "fsmount": 432, "move_mount": 429,
@@ -56,7 +56,7 @@ var arches = map[string]arch{
 		"setns": 268, "ptrace": 117, "clone": 220, "clone3": 435, "bpf": 280, "perf_event_open": 241,
 		"io_uring_setup": 425, "io_uring_enter": 426, "io_uring_register": 427, "userfaultfd": 282,
 		"keyctl": 219, "add_key": 217, "request_key": 218, "kexec_load": 104, "kexec_file_load": 294,
-		"init_module": 105, "finit_module": 273, "delete_module": 106,
+		"init_module": 105, "finit_module": 273, "delete_module": 106, "syslog": 116,
 	}},
 }
 
@@ -81,7 +81,9 @@ func seccompFilter(goarch string, syslab bool) ([]bpf.RawInstruction, error) {
 		bpf.LoadAbsolute{Off: 0, Size: 4}, // seccomp_data.nr
 	}
 	if a.x32 {
-		prog = append(prog, bpf.JumpIf{Cond: bpf.JumpGreaterOrEqual, Val: 0x40000000, SkipFalse: 1}, kill)
+		prog = append(prog,
+			bpf.JumpIf{Cond: bpf.JumpEqual, Val: 0xffffffff, SkipTrue: 2}, // nr -1: a tracer skipping the syscall, not x32
+			bpf.JumpIf{Cond: bpf.JumpGreaterOrEqual, Val: 0x40000000, SkipFalse: 1}, kill)
 	}
 	for _, name := range deny {
 		nr, ok := a.nr[name]

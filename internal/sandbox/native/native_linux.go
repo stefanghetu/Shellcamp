@@ -241,7 +241,7 @@ func (d *Driver) Destroy(ctx context.Context, id string) error {
 	b := d.boxes[id]
 	delete(d.boxes, id)
 	// a cancelled caller must not leave the mounts and cgroup of a box List no longer shows
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second) // short: d.mu is held
 	defer cancel()
 	err := d.teardown(ctx, id, b)
 	if err != nil && b != nil {

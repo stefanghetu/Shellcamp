@@ -35,6 +35,10 @@ var (
 // binary, and argument "syslab" for that profile.
 func Init() error {
 	unix.CloseOnExec(ctlFD) // shells must not reach the daemon
+	// shells keep no ptrace rights over a non-dumpable init: its threads keep full caps and fd 3
+	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
+		return err
+	}
 	err := setup()
 	if err == nil {
 		runtime.LockOSThread() // harden is per thread, spawn forks shells from this one
