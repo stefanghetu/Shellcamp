@@ -83,7 +83,8 @@ func (s *Server) create(c *gin.Context) {
 	}
 	id := randHex(16)
 	deadline := time.Now().Add(sessionTTL)
-	_, err := s.daemon.Create(c, &pb.CreateRequest{
+	// the sandbox outlives the request: if the client hangs up mid-start, api must still record it
+	_, err := s.daemon.Create(context.WithoutCancel(c.Request.Context()), &pb.CreateRequest{
 		SessionId: id,
 		Image:     "alpine",
 		Limits:    &pb.Limits{MemoryMb: 256, CpuMillis: 1000, Pids: 256},

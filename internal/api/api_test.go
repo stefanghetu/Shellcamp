@@ -42,10 +42,20 @@ func TestTickets(t *testing.T) {
 // fakeDaemon echoes keystrokes, reports the start and the resize, then ends the shell on "exit".
 type fakeDaemon struct {
 	pb.UnimplementedSandboxServiceServer
-	starts chan *pb.AttachStart
+	starts   chan *pb.AttachStart
+	slow     chan struct{} // when set, Create reports on creating and waits for it to close
+	creating chan struct{}
 }
 
-func (f *fakeDaemon) Create(context.Context, *pb.CreateRequest) (*pb.CreateResponse, error) {
+func (f *fakeDaemon) Create(ctx context.Context, _ *pb.CreateRequest) (*pb.CreateResponse, error) {
+	if f.slow != nil {
+		f.creating <- struct{}{}
+		select {
+		case <-f.slow:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
 	return &pb.CreateResponse{}, nil
 }
 
@@ -90,9 +100,9 @@ func post(t *testing.T, url string, into any) {
 	json.NewDecoder(resp.Body).Decode(into)
 }
 
-func TestTerminal(t *testing.T) {
+// serve runs api in front of f over bufconn.
+func serve(t *testing.T, f pb.SandboxServiceServer) (*Server, *httptest.Server) {
 	gin.SetMode(gin.TestMode)
-	f := &fakeDaemon{starts: make(chan *pb.AttachStart, 1)}
 	lis := bufconn.Listen(1 << 20)
 	gs := grpc.NewServer()
 	pb.RegisterSandboxServiceServer(gs, f)
@@ -105,8 +115,15 @@ func TestTerminal(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { conn.Close() })
-	srv := httptest.NewServer(New(pb.NewSandboxServiceClient(conn)).Handler(nil))
+	s := New(pb.NewSandboxServiceClient(conn))
+	srv := httptest.NewServer(s.Handler(nil))
 	t.Cleanup(srv.Close)
+	return s, srv
+}
+
+func TestTerminal(t *testing.T) {
+	f := &fakeDaemon{starts: make(chan *pb.AttachStart, 1)}
+	_, srv := serve(t, f)
 	ctx := t.Context()
 
 	var sess struct{ ID string }
@@ -156,5 +173,32 @@ func TestTerminal(t *testing.T) {
 	post(t, srv.URL+"/api/v1/labs/1/sessions", &again)
 	if again.ID == sess.ID {
 		t.Fatal("ended session handed out again")
+	}
+}
+
+func TestCreateHangUp(t *testing.T) {
+	f := &fakeDaemon{slow: make(chan struct{}), creating: make(chan struct{})}
+	s, srv := serve(t, f)
+	ctx, cancel := context.WithCancel(t.Context())
+	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL+"/api/v1/labs/1/sessions", nil)
+	done := make(chan error)
+	go func() {
+		_, err := http.DefaultClient.Do(req)
+		done <- err
+	}()
+	<-f.creating
+	cancel()
+	<-done
+	close(f.slow)
+	for start := time.Now(); ; time.Sleep(10 * time.Millisecond) {
+		s.mu.Lock()
+		n := len(s.sessions)
+		s.mu.Unlock()
+		if n == 1 {
+			return
+		}
+		if time.Since(start) > 5*time.Second {
+			t.Fatal("sandbox created but not recorded after the client hung up")
+		}
 	}
 }
