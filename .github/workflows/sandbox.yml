@@ -17,6 +17,7 @@ jobs:
         # README recipe: unshare --map-users runs newuidmap, which needs uidmap and root's subuid/subgid range.
         # tar fails on the device nodes it cannot create, so the result is checked instead.
         run: |
+          sudo apt-get update -q
           sudo apt-get install -y uidmap
           echo root:100000:65536 | sudo tee -a /etc/subuid /etc/subgid
           docker pull alpine
