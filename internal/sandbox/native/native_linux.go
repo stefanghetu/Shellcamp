@@ -228,7 +228,14 @@ func (d *Driver) Destroy(ctx context.Context, id string) error {
 	defer d.mu.Unlock()
 	b := d.boxes[id]
 	delete(d.boxes, id)
-	return d.teardown(ctx, id, b)
+	// a cancelled caller must not leave the mounts and cgroup of a box List no longer shows
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+	defer cancel()
+	err := d.teardown(ctx, id, b)
+	if err != nil && b != nil {
+		d.boxes[id] = b // so List keeps it and a later Destroy retries
+	}
+	return err
 }
 
 // teardown kills the cgroup, waits for it to empty, unmounts, then removes
