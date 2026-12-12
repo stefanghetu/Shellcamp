@@ -1,8 +1,10 @@
 package native
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net"
@@ -65,14 +67,15 @@ func TestMasked(t *testing.T) {
 	}
 }
 
-// TestProtocol plays init against the daemon side of the control socket.
-func TestProtocol(t *testing.T) {
+// fakeInit returns a box whose init is the returned peer socket, and send,
+// which plays init's side of it.
+func fakeInit(t *testing.T) (*box, int, func(msg string, fd int)) {
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
 	peer := fds[1]
-	defer unix.Close(peer)
+	t.Cleanup(func() { unix.Close(peer) })
 	f := os.NewFile(uintptr(fds[0]), "ctl")
 	c, err := net.FileConn(f)
 	f.Close()
@@ -80,19 +83,25 @@ func TestProtocol(t *testing.T) {
 		t.Fatal(err)
 	}
 	b := &box{ctl: c.(*net.UnixConn), replies: make(chan reply, 1), dead: make(chan struct{}), shells: map[uint32]*terminal{}}
-	defer b.ctl.Close()
+	t.Cleanup(func() { b.ctl.Close() })
 	go b.read()
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
 	send := func(msg string, fd int) {
 		var oob []byte
 		if fd >= 0 {
 			oob = unix.UnixRights(fd)
 		}
 		if err := unix.Sendmsg(peer, []byte(msg), oob, nil, 0); err != nil {
-			t.Fatal(err)
+			t.Error(err)
 		}
 	}
+	return b, peer, send
+}
+
+// TestProtocol plays init against the daemon side of the control socket.
+func TestProtocol(t *testing.T) {
+	b, _, send := fakeInit(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
 	pty := func(msg string) *terminal {
 		r, w, _ := os.Pipe() // stands in for a PTY master
 		defer r.Close()
@@ -131,6 +140,84 @@ func TestProtocol(t *testing.T) {
 	case <-b.dead:
 	case <-ctx.Done():
 		t.Fatal("reader still running after junk")
+	}
+}
+
+// TestRunScriptProtocol plays init for RunScript: source by fd, output by
+// pipe, exit code by "exit", and "kill" after a timeout.
+func TestRunScriptProtocol(t *testing.T) {
+	b, peer, send := fakeInit(t)
+	d := &Driver{boxes: map[string]*box{"s": b}}
+	recv := func() (string, int) {
+		buf, oob := make([]byte, maxMsg), make([]byte, unix.CmsgSpace(4))
+		n, oobn, _, _, err := unix.Recvmsg(peer, buf, oob, unix.MSG_CMSG_CLOEXEC)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(buf[:n]), takeFD(oob[:oobn])
+	}
+	type result struct {
+		code int
+		out  []byte
+		err  error
+	}
+	start := func(ctx context.Context, source string) chan result {
+		c := make(chan result, 1)
+		go func() {
+			code, out, err := d.RunScript(ctx, "s", source)
+			c <- result{code, out, err}
+		}()
+		return c
+	}
+	// serve answers a run request with pid, writes out and then reports code
+	serve := func(want string, pid int, out []byte, code int) {
+		msg, fd := recv()
+		f := os.NewFile(uintptr(fd), "script")
+		src, _ := io.ReadAll(f)
+		f.Close()
+		if msg != "run" || string(src) != want {
+			t.Fatalf("request %q with source %q", msg, src)
+		}
+		r, w, _ := os.Pipe()
+		send(fmt.Sprintf("out %d", pid), int(r.Fd()))
+		r.Close()
+		w.Write(out) // blocks past the pipe buffer until the daemon reads
+		w.Close()
+		send(fmt.Sprintf("exit %d %d", pid, code), -1)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	long := "echo hi; exit 4 #" + strings.Repeat("x", 4*maxMsg) // past maxMsg: must go by fd
+	c := start(ctx, long)
+	serve(long, 9, []byte("hi\n"), 4)
+	if r := <-c; r.code != 4 || string(r.out) != "hi\n" || r.err != nil {
+		t.Fatalf("RunScript = %d, %q, %v", r.code, r.out, r.err)
+	}
+
+	c = start(ctx, "big")
+	serve("big", 10, bytes.Repeat([]byte("a"), maxOutput+100_000), 0)
+	if r := <-c; r.code != 0 || len(r.out) != maxOutput || r.err != nil {
+		t.Fatalf("big output: %d, %d bytes, %v", r.code, len(r.out), r.err)
+	}
+
+	tctx, tcancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	defer tcancel()
+	c = start(tctx, "sleep 9")
+	if msg, fd := recv(); msg != "run" || fd < 0 {
+		t.Fatalf("request %q, fd %d", msg, fd)
+	} else {
+		unix.Close(fd)
+	}
+	r, w, _ := os.Pipe() // w stays open: the script never ends
+	defer w.Close()
+	send("out 11", int(r.Fd()))
+	r.Close()
+	if res := <-c; !errors.Is(res.err, context.DeadlineExceeded) {
+		t.Fatalf("RunScript past its ctx = %d, %v", res.code, res.err)
+	}
+	if msg, _ := recv(); msg != "kill 11" {
+		t.Fatalf("after timeout init got %q, want kill 11", msg)
 	}
 }
 
@@ -247,6 +334,32 @@ kill -ALRM 1; sleep 1; echo alive-$((3*3))
 		t.Fatalf("Wait = %d, %v, %v", code, oom, err)
 	}
 	term.Close()
+
+	if code, out, err := d.RunScript(ctx, id, "echo hi; exit 4"); err != nil || code != 4 || string(out) != "hi\n" {
+		t.Errorf("RunScript = %d, %q, %v; want 4, hi", code, out, err)
+	}
+	// confined like a shell, stdin empty, stderr in the output
+	_, status, err := d.RunScript(ctx, id, "grep -E 'CapBnd|NoNewPrivs|Seccomp:' /proc/self/status; cat; echo err >&2")
+	for _, want := range []string{"CapBnd:\t00000000a80425fb", "NoNewPrivs:\t1", "Seccomp:\t2", "err"} {
+		if err != nil || !strings.Contains(string(status), want) {
+			t.Errorf("no %q in script output %q, %v", want, status, err)
+		}
+	}
+	if code, out, err := d.RunScript(ctx, id, "head -c 200000 /dev/zero | tr '\\0' a"); err != nil || code != 0 || len(out) != maxOutput {
+		t.Errorf("big output: %d, %d bytes, %v; want 0, %d bytes", code, len(out), err, maxOutput)
+	}
+	tctx, tcancel := context.WithTimeout(ctx, 500*time.Millisecond)
+	_, _, err = d.RunScript(tctx, id, "sleep 30; echo late") // the echo keeps sh from exec'ing sleep
+	tcancel()
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("RunScript past its ctx = %v", err)
+	}
+	if !eventually(func() bool {
+		p, err := d.Processes(ctx, id)
+		return err == nil && !slices.ContainsFunc(p, func(p sandbox.Process) bool { return strings.Contains(p.Cmdline, "sleep 30") })
+	}) {
+		t.Error("script still running after its timeout")
+	}
 
 	// memory.oom.group ends the whole sandbox, so this goes last for it
 	term, err = d.Spawn(ctx, id, 80, 24)

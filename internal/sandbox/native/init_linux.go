@@ -3,6 +3,7 @@ package native
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"runtime"
@@ -32,7 +33,8 @@ var (
 
 // Init is shellcamp-init: PID 1 of a sandbox and the daemon's agent in it.
 // The daemon starts it in the new root with fd 3 = control socket, 4 = this
-// binary, and argument "syslab" for that profile.
+// binary, and argument "syslab" for that profile. Requests: "spawn <cols>
+// <rows>", "run" with the script source as an fd, "kill <pgid>" (no reply).
 func Init() error {
 	unix.CloseOnExec(ctlFD) // shells must not reach the daemon
 	// shells keep no ptrace rights over a non-dumpable init: its threads keep full caps and fd 3
@@ -68,22 +70,32 @@ func Init() error {
 	}()
 
 	buf := make([]byte, maxMsg)
+	oob := make([]byte, unix.CmsgSpace(4))
 	for {
-		n, _, flags, _, err := unix.Recvmsg(ctlFD, buf, nil, 0)
+		// CLOEXEC: a script's source fd must not leak into what spawn forks
+		n, oobn, flags, _, err := unix.Recvmsg(ctlFD, buf, oob, unix.MSG_CMSG_CLOEXEC)
 		if err == unix.EINTR {
 			continue
 		}
 		if err != nil || n == 0 {
 			return err // the daemon is gone, the sandbox goes with it
 		}
-		v, ok := fields(buf[:n], "spawn", 2)
-		if !ok || flags&unix.MSG_TRUNC != 0 {
-			send([]byte("err bad request"), nil)
+		fd, msg, bad := takeFD(oob[:oobn]), buf[:n], flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0
+		if v, ok := fields(msg, "kill", 1); ok && v[0] > 1 { // -1 and 0 would hit every process or init's own group
+			unix.Kill(-int(v[0]), unix.SIGKILL) // no reply: the daemon has stopped waiting
+			closeFD(fd)
 			continue
 		}
 		mu.Lock()
-		err = spawn(v[0], v[1], shells)
+		if v, ok := fields(msg, "spawn", 2); ok && !bad {
+			err = spawn(v[0], v[1], shells)
+		} else if string(msg) == "run" && fd >= 0 && !bad {
+			err, fd = run(fd, shells), -1 // run closes it
+		} else {
+			err = errors.New("bad request")
+		}
 		mu.Unlock()
+		closeFD(fd)
 		if err != nil {
 			send(fmt.Appendf(nil, "err %v", err), nil)
 		}
@@ -217,6 +229,40 @@ func spawn(cols, rows uint32, shells map[int]bool) error {
 	}
 	shells[pid] = true
 	return send(fmt.Appendf(nil, "pty %d", pid), unix.UnixRights(master))
+}
+
+// run starts /bin/sh -c with the source read from src, in its own process
+// group for kill, and sends the read end of its stdout and stderr.
+func run(src int, shells map[int]bool) error {
+	f := os.NewFile(uintptr(src), "script")
+	source, err := io.ReadAll(f)
+	f.Close()
+	if err != nil {
+		return err
+	}
+	null, err := unix.Open("/dev/null", unix.O_RDONLY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(null)
+	var p [2]int
+	if err := unix.Pipe2(p[:], unix.O_CLOEXEC); err != nil {
+		return err
+	}
+	defer unix.Close(p[0])
+	// shortcut: source travels as an argv string, so it is capped by MAX_ARG_STRLEN (128 KiB) and E2BIG past it; feed it on a fd if checks grow that big.
+	pid, err := syscall.ForkExec("/bin/sh", []string{"/bin/sh", "-c", string(source)}, &syscall.ProcAttr{
+		Dir:   "/",
+		Env:   shellEnv,
+		Files: []uintptr{uintptr(null), uintptr(p[1]), uintptr(p[1])},
+		Sys:   &syscall.SysProcAttr{Setsid: true},
+	})
+	unix.Close(p[1]) // only the script writes, so the daemon sees EOF when it is done
+	if err != nil {
+		return err
+	}
+	shells[pid] = true
+	return send(fmt.Appendf(nil, "out %d", pid), unix.UnixRights(p[0]))
 }
 
 // reap collects every exited child, PID 1's job, and reports the shells.

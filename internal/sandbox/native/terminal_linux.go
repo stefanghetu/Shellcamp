@@ -1,13 +1,16 @@
 package native
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"os"
 	"os/exec"
 	"sync"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -33,7 +36,7 @@ type reply struct {
 }
 
 // read dispatches agent messages: "ready", "pty <pid>" with the PTY master
-// fd, "exit <pid> <code>", "err <text>".
+// fd, "out <pid>" with a script's output pipe, "exit <pid> <code>", "err <text>".
 func (b *box) read() {
 	defer func() {
 		for _, t := range b.shells {
@@ -62,9 +65,13 @@ func (b *box) read() {
 			continue
 		}
 		var r reply
-		if v, ok := fields(msg, "pty", 1); ok && fd >= 0 {
+		v, ok := fields(msg, "pty", 1)
+		if !ok {
+			v, ok = fields(msg, "out", 1)
+		}
+		if ok && fd >= 0 {
 			unix.SetNonblock(fd, true) // so Close unblocks a pending Read
-			r.t = &terminal{File: os.NewFile(uintptr(fd), "pty"), done: make(chan struct{})}
+			r.t = &terminal{File: os.NewFile(uintptr(fd), "pty"), pid: v[0], done: make(chan struct{})}
 			b.shells[v[0]] = r.t
 			fd = -1
 		} else if string(msg) != "ready" {
@@ -123,34 +130,85 @@ func (b *box) kill() {
 	b.ctl.Close()
 }
 
+// request sends msg, with oob fds, to init and waits for the process it starts.
+func (b *box) request(ctx context.Context, msg, oob []byte) (*terminal, error) {
+	b.spawnMu.Lock()
+	defer b.spawnMu.Unlock()
+	if _, _, err := b.ctl.WriteMsgUnix(msg, oob, nil); err != nil {
+		return nil, err
+	}
+	t, err := b.await(ctx)
+	if err == nil && t == nil {
+		err = errors.New("native: init sent no process")
+	}
+	return t, err
+}
+
 func (d *Driver) Spawn(ctx context.Context, id string, cols, rows uint32) (sandbox.Terminal, error) {
 	b, err := d.box(id)
 	if err != nil {
 		return nil, err
 	}
-	b.spawnMu.Lock()
-	defer b.spawnMu.Unlock()
 	ooms, err := oomKills(b.cg)
 	if err != nil {
 		return nil, err
 	}
-	if _, err := b.ctl.Write(fmt.Appendf(nil, "spawn %d %d", cols, rows)); err != nil {
-		return nil, err
-	}
-	t, err := b.await(ctx)
+	t, err := b.request(ctx, fmt.Appendf(nil, "spawn %d %d", cols, rows), nil)
 	if err != nil {
 		return nil, err
-	}
-	if t == nil {
-		return nil, errors.New("native: init sent no terminal")
 	}
 	t.cg, t.oomBefore = b.cg, ooms
 	return t, nil
 }
 
+// RunScript has init run /bin/sh -c source, confined like a shell. The
+// source goes by memfd: it does not fit an agent message.
+func (d *Driver) RunScript(ctx context.Context, id, source string) (int, []byte, error) {
+	b, err := d.box(id)
+	if err != nil {
+		return 0, nil, err
+	}
+	fd, err := unix.MemfdCreate("script", unix.MFD_CLOEXEC)
+	if err != nil {
+		return 0, nil, err
+	}
+	src := os.NewFile(uintptr(fd), "script")
+	defer src.Close()
+	if _, err := src.WriteString(source); err != nil {
+		return 0, nil, err
+	}
+	if _, err := src.Seek(0, io.SeekStart); err != nil { // init reads through the same offset
+		return 0, nil, err
+	}
+	t, err := b.request(ctx, []byte("run"), unix.UnixRights(fd))
+	if err != nil {
+		return 0, nil, err
+	}
+	defer t.Close()
+	stop := context.AfterFunc(ctx, func() { t.SetReadDeadline(time.Now()) })
+	defer stop()
+	// shortcut: reads until every writer is gone, so a background job holding stdout runs the script into its timeout, as on docker.
+	var buf bytes.Buffer
+	_, err = io.Copy(&buf, io.LimitReader(t, maxOutput))
+	if err == nil {
+		_, err = io.Copy(io.Discard, t) // drain past the cap, or the script blocks on a full pipe
+	}
+	code := 0
+	if err == nil {
+		code, _, err = t.Wait(ctx)
+	}
+	if ctx.Err() != nil {
+		// shortcut: kills the script's process group, a child that calls setsid escapes; give scripts their own cgroup if that matters.
+		b.ctl.Write(fmt.Appendf(nil, "kill %d", t.pid)) // init never replies to kill, so no request lock
+		return 0, buf.Bytes(), ctx.Err()
+	}
+	return code, buf.Bytes(), err
+}
+
 // terminal is the PTY master; the shell's exit comes from init.
 type terminal struct {
 	*os.File
+	pid       uint32 // inside the sandbox
 	done      chan struct{}
 	code      int
 	err       error
