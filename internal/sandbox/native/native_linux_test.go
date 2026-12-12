@@ -165,6 +165,14 @@ func TestNative(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if !strings.HasPrefix(d.parent, "/sys/fs/cgroup/shellcamp-native") {
+		t.Fatalf("cgroup %s, want one of this state dir's own", d.parent) // never a daemon's live sandboxes
+	}
+	t.Cleanup(func() {
+		if err := os.Remove(d.parent); err != nil {
+			t.Error(err)
+		}
+	})
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	id := "test-native"

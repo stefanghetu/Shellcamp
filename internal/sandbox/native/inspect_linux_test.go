@@ -70,12 +70,13 @@ func TestReadIn(t *testing.T) {
 }
 
 func TestCgroupFiles(t *testing.T) {
-	d := &Driver{cgroups: t.TempDir(), state: t.TempDir()}
+	root := t.TempDir()
+	d := &Driver{parent: filepath.Join(root, "shellcamp-x"), state: t.TempDir()}
 	if err := d.setupCgroups(); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{"cgroup.subtree_control", "shellcamp/cgroup.subtree_control"} {
-		if b, _ := os.ReadFile(filepath.Join(d.cgroups, p)); string(b) != controllers {
+	for _, p := range []string{"cgroup.subtree_control", "shellcamp-x/cgroup.subtree_control"} {
+		if b, _ := os.ReadFile(filepath.Join(root, p)); string(b) != controllers {
 			t.Errorf("%s = %q", p, b)
 		}
 	}
@@ -85,25 +86,38 @@ func TestCgroupFiles(t *testing.T) {
 	}
 	f.Close()
 	cg := d.cgroup("s1")
-	if cg != filepath.Join(d.cgroups, "shellcamp", "s-s1") {
+	if cg != filepath.Join(root, "shellcamp-x", "s-s1") {
 		t.Fatalf("cgroup path %s", cg)
 	}
+	// memory.swap.max is skipped when missing, as here
 	for file, want := range map[string]string{
-		"memory.max": "67108864", "memory.swap.max": "0", "memory.oom.group": "1", "pids.max": "32", "cpu.max": "50000 100000",
+		"memory.max": "67108864", "memory.oom.group": "1", "pids.max": "32", "cpu.max": "50000 100000",
 	} {
 		if b, _ := os.ReadFile(filepath.Join(cg, file)); string(b) != want {
 			t.Errorf("%s = %q, want %q", file, b, want)
 		}
 	}
+	if _, err := os.Stat(filepath.Join(cg, "memory.swap.max")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("memory.swap.max created: %v", err)
+	}
 	if _, err := d.newCgroup("s1", sandbox.Limits{MemoryMB: 1, CPUMillis: 1, Pids: 1}); err == nil {
 		t.Error("newCgroup over an existing one succeeded")
 	}
+	f, err = d.newCgroup("tiny", sandbox.Limits{MemoryMB: 1, CPUMillis: 5, Pids: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.Close()
+	if b, _ := os.ReadFile(filepath.Join(d.cgroup("tiny"), "cpu.max")); string(b) != "1000 100000" {
+		t.Errorf("cpu.max for 5 millis = %q", b)
+	}
+	os.RemoveAll(d.cgroup("tiny"))
 
 	os.Mkdir(filepath.Join(d.state, "s1"), 0o755)
 	os.Mkdir(filepath.Join(d.state, "s2"), 0o755)
-	os.Mkdir(filepath.Join(d.cgroups, "shellcamp", "s-s3"), 0o755)
-	os.Mkdir(filepath.Join(d.cgroups, "shellcamp", "other"), 0o755)
-	os.Mkdir(filepath.Join(d.cgroups, "shellcamp", "s-BAD"), 0o755)
+	os.Mkdir(filepath.Join(d.parent, "s-s3"), 0o755)
+	os.Mkdir(filepath.Join(d.parent, "other"), 0o755)
+	os.Mkdir(filepath.Join(d.parent, "s-BAD"), 0o755)
 	ids, err := d.leftovers()
 	slices.Sort(ids)
 	if err != nil || !slices.Equal(ids, []string{"s1", "s2", "s3"}) {

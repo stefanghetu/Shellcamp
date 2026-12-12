@@ -41,7 +41,7 @@ var (
 
 type Driver struct {
 	images, state, init string
-	cgroups             string // cgroup v2 root, sandboxes go in shellcamp/s-<id>; a field so tests can fake it
+	parent              string // this driver's cgroup v2 dir, sandboxes go in s-<id>; a field so tests can fake it
 	mu                  sync.Mutex
 	boxes               map[string]*box
 }
@@ -66,8 +66,15 @@ func New(images, state, init string) (*Driver, error) {
 	if err := os.Chmod(state, 0o710); err != nil {
 		return nil, err
 	}
+	// one cgroup per state dir: New destroys what it finds there, so another
+	// driver (a second daemon, the root test) must never share it.
+	// shortcut: two state dirs with the same base name share it, pass the cgroup in if that ever happens.
+	name := "shellcamp-" + strings.TrimPrefix(filepath.Base(state), "shellcamp-")
+	if !validName.MatchString(name) {
+		return nil, fmt.Errorf("native: state dir %s does not make a cgroup name", state)
+	}
 	// shortcut: cgroup root fixed to /sys/fs/cgroup, add a flag when the daemon runs in a delegated systemd subtree.
-	d := &Driver{images: images, state: state, init: init, cgroups: "/sys/fs/cgroup", boxes: map[string]*box{}}
+	d := &Driver{images: images, state: state, init: init, parent: filepath.Join("/sys/fs/cgroup", name), boxes: map[string]*box{}}
 	if err := d.setupCgroups(); err != nil {
 		return nil, err
 	}
@@ -88,7 +95,7 @@ func New(images, state, init string) (*Driver, error) {
 // leftovers finds sandboxes in the state dir and the cgroup tree.
 func (d *Driver) leftovers() ([]string, error) {
 	var ids []string
-	for _, dir := range []string{d.state, filepath.Join(d.cgroups, "shellcamp")} {
+	for _, dir := range []string{d.state, d.parent} {
 		ents, err := os.ReadDir(dir)
 		if err != nil {
 			return nil, err

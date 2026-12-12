@@ -18,17 +18,17 @@ const controllers = "+cpu +memory +pids"
 
 // cgroup is the sandbox's cgroup v2 directory.
 func (d *Driver) cgroup(id string) string {
-	return filepath.Join(d.cgroups, "shellcamp", "s-"+id)
+	return filepath.Join(d.parent, "s-"+id)
 }
 
-// setupCgroups enables the controllers down to shellcamp/. The daemon must
-// not live in a cgroup it enables them on (no internal processes), see README.
+// setupCgroups enables the controllers down to the driver's cgroup. The
+// daemon must not live in a cgroup it enables them on (no internal
+// processes), see README.
 func (d *Driver) setupCgroups() error {
-	parent := filepath.Join(d.cgroups, "shellcamp")
-	if err := os.MkdirAll(parent, 0o755); err != nil {
+	if err := os.MkdirAll(d.parent, 0o755); err != nil {
 		return err
 	}
-	for _, p := range []string{d.cgroups, parent} {
+	for _, p := range []string{filepath.Dir(d.parent), d.parent} {
 		if err := write(p, "cgroup.subtree_control", controllers); err != nil {
 			return err
 		}
@@ -48,8 +48,15 @@ func (d *Driver) newCgroup(id string, l sandbox.Limits) (*os.File, error) {
 		{"memory.swap.max", "0"},
 		{"memory.oom.group", "1"}, // an OOM ends the whole sandbox, not a random process in it
 		{"pids.max", strconv.FormatUint(uint64(l.Pids), 10)},
-		{"cpu.max", fmt.Sprintf("%d 100000", uint64(l.CPUMillis)*100)},
+		{"cpu.max", fmt.Sprintf("%d 100000", max(uint64(l.CPUMillis)*100, 1000))}, // the kernel rejects a quota under 1 ms
 	} {
+		if kv[0] == "memory.swap.max" {
+			// missing without swap accounting; stat because an O_CREAT write there fails with EACCES, not ENOENT.
+			// shortcut: with swap but swapaccount=0 a sandbox can swap past memory.max, refuse to start then if it matters.
+			if _, err := os.Stat(filepath.Join(cg, kv[0])); errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+		}
 		if err := write(cg, kv[0], kv[1]); err != nil {
 			return nil, err
 		}

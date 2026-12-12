@@ -79,7 +79,9 @@ docker rm $c
 
 The daemon mounts an overlay per sandbox, so give it a private mount namespace: `PrivateMounts=yes` under systemd, `unshare -m` by hand. `shellcamp-init` must sit next to `shellcampd`.
 
-Limits come from cgroup v2: each sandbox gets `/sys/fs/cgroup/shellcamp/s-<id>` (memory without swap, pids, cpu; an OOM ends the whole sandbox) and is born in it. Checks read the sandbox from outside: files through its overlay, processes from its cgroup, ports from its network namespace; script checks are not there yet on native. A cgroup that enables controllers for children cannot hold processes itself, so the daemon must never sit in `shellcamp/` or above it in a cgroup it delegates. Under systemd that means `Delegate=yes` and the daemon in a leaf of its own subtree (`DelegateSubgroup=`). On start the daemon destroys leftover sandboxes of a crashed run.
+Limits come from cgroup v2: each sandbox gets `/sys/fs/cgroup/shellcamp-sandboxes/s-<id>` (memory without swap, pids, cpu; an OOM ends the whole sandbox) and is born in it. The parent is named after the state dir (`/run/shellcamp-sandboxes`), so the root test or a second driver with its own state dir never touches the daemon's sandboxes. Checks read the sandbox from outside: files through its overlay, processes from its cgroup, ports from its network namespace; script checks are not there yet on native. A cgroup that enables controllers for children cannot hold processes itself, so the daemon must never sit in `shellcamp-sandboxes/` or above it in a cgroup it delegates. Under systemd that means `Delegate=yes` and the daemon in a leaf of its own subtree (`DelegateSubgroup=`). On start the daemon destroys leftover sandboxes of a crashed run.
+
+Shells run as root inside, confined like Docker's defaults: its capability set, `no_new_privs`, and a seccomp filter that denies mount, namespaces, ptrace, bpf, io_uring, keyrings, kexec and modules. The syslab profile keeps `SYS_ADMIN` and `SYS_PTRACE` and allows mount, namespaces and ptrace.
 
 ```
 make build
