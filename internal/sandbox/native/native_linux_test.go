@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -167,7 +168,10 @@ func TestNative(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	id := "test-native"
-	spec := sandbox.Spec{ID: id, Image: "alpine", Limits: sandbox.Limits{TmpfsMB: 16}}
+	spec := sandbox.Spec{ID: id, Image: "alpine", Limits: sandbox.Limits{MemoryMB: 64, CPUMillis: 500, Pids: 64, TmpfsMB: 16}}
+	if err := d.Create(ctx, sandbox.Spec{ID: id, Image: "alpine"}); err == nil {
+		t.Fatal("Create without limits succeeded")
+	}
 	if err := d.Create(ctx, spec); err != nil {
 		t.Fatal(err)
 	}
@@ -178,6 +182,12 @@ func TestNative(t *testing.T) {
 	if ids, err := d.List(ctx); err != nil || !slices.Contains(ids, id) {
 		t.Fatalf("List = %v, %v", ids, err)
 	}
+	cg := d.cgroup(id)
+	for file, want := range map[string]string{"memory.max": "67108864", "memory.swap.max": "0", "pids.max": "64", "cpu.max": "50000 100000"} {
+		if b, err := os.ReadFile(filepath.Join(cg, file)); err != nil || strings.TrimSpace(string(b)) != want {
+			t.Errorf("%s = %q, %v; want %s", file, b, err, want)
+		}
+	}
 
 	term, err := d.Spawn(ctx, id, 80, 24)
 	if err != nil {
@@ -186,18 +196,74 @@ func TestNative(t *testing.T) {
 	if err := term.Resize(100, 30); err != nil {
 		t.Fatal("Resize:", err)
 	}
+	// nc off the PTY, or it would keep the terminal open after the shell exits
+	term.Write([]byte("hostname > /etc/hostname; nc -l -p 8080 </dev/null >/dev/null 2>&1 & echo ready-$((6*7))\n"))
+	readUntil(t, term, "ready-42")
+	if b, err := d.ReadFile(ctx, id, "/etc/hostname"); err != nil || string(b) != "shellcamp\n" {
+		t.Errorf("ReadFile /etc/hostname = %q, %v", b, err)
+	}
+	if _, err := d.ReadFile(ctx, id, "/nope"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("ReadFile of a missing file = %v", err)
+	}
+	if !eventually(func() bool { p, _ := d.ListeningPorts(ctx, id); return slices.Contains(p, 8080) }) {
+		t.Error("port 8080 not listening")
+	}
+	b, _ := d.box(id)
+	procs, err := d.Processes(ctx, id)
+	if err != nil || !slices.ContainsFunc(procs, func(p sandbox.Process) bool { return strings.Contains(p.Cmdline, "nc -l -p 8080") }) ||
+		slices.ContainsFunc(procs, func(p sandbox.Process) bool { return p.PID == b.cmd.Process.Pid }) {
+		t.Errorf("Processes = %+v, %v; want nc and no init", procs, err)
+	}
+	if s, err := d.Stats(ctx, id); err != nil || s.Pids < 3 || s.MemoryBytes == 0 || s.CPUUsageUsec == 0 {
+		t.Errorf("Stats = %+v, %v", s, err)
+	}
 	term.Write([]byte("echo ok-$((6*7)) $(id -u) $(hostname) $(stty size); exit 3\n"))
 	out, _ := io.ReadAll(term) // ends with EIO once the shell is gone
 	if !strings.Contains(string(out), "ok-42 0 shellcamp 30 100") {
 		t.Fatalf("terminal output %q", out)
 	}
-	if code, _, err := term.Wait(ctx); err != nil || code != 3 {
-		t.Fatalf("Wait = %d, %v", code, err)
+	if code, oom, err := term.Wait(ctx); err != nil || code != 3 || oom {
+		t.Fatalf("Wait = %d, %v, %v", code, oom, err)
+	}
+	term.Close()
+
+	// memory.oom.group ends the whole sandbox, so this goes last for it
+	term, err = d.Spawn(ctx, id, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	term.Write([]byte("tail /dev/zero\n"))
+	io.ReadAll(term)
+	if code, oom, err := term.Wait(ctx); err != nil || code != 137 || !oom {
+		t.Errorf("Wait after OOM = %d, %v, %v; want 137, true", code, oom, err)
 	}
 	term.Close()
 
 	if err := d.Destroy(ctx, id); err != nil {
 		t.Fatal(err)
+	}
+	if err := d.Create(ctx, spec); err != nil {
+		t.Fatal("Create after Destroy:", err)
+	}
+	term, err = d.Spawn(ctx, id, 80, 24)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer term.Close()
+	term.Write([]byte("f(){ f|f& }; f; echo bomb-$((2*3))\n")) // ash picks the : builtin over a function, so the bomb is f
+	readUntil(t, term, "bomb-6")
+	if !eventually(func() bool { n, _ := cgValue(filepath.Join(cg, "pids.events"), "max"); return n > 0 }) {
+		t.Error("fork bomb never hit pids.max")
+	}
+	if s, err := d.Stats(ctx, id); err != nil || s.Pids > 64 {
+		t.Errorf("Stats under fork bomb = %+v, %v", s, err)
+	}
+
+	if err := d.Destroy(ctx, id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(cg); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("cgroup left after Destroy: %v", err)
 	}
 	if err := d.Destroy(ctx, id); err != nil {
 		t.Fatal("second Destroy:", err)
@@ -212,4 +278,31 @@ func TestNative(t *testing.T) {
 	if strings.Contains(string(mounts), state) {
 		t.Fatalf("mounts left under %s", state)
 	}
+}
+
+// readUntil reads the terminal until want shows up, or fails after 20s.
+func readUntil(t *testing.T, term sandbox.Terminal, want string) {
+	t.Helper()
+	f := term.(*terminal)
+	f.SetReadDeadline(time.Now().Add(20 * time.Second))
+	defer f.SetReadDeadline(time.Time{})
+	var out []byte
+	buf := make([]byte, 4096)
+	for !strings.Contains(string(out), want) {
+		n, err := f.Read(buf)
+		out = append(out, buf[:n]...)
+		if err != nil {
+			t.Fatalf("waiting for %q: %v, got %q", want, err, out)
+		}
+	}
+}
+
+func eventually(f func() bool) bool {
+	for range 100 {
+		if f() {
+			return true
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return false
 }

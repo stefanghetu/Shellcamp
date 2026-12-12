@@ -19,6 +19,7 @@ var errInitGone = errors.New("native: sandbox init exited")
 // box is one running sandbox, seen through its init.
 type box struct {
 	cmd     *exec.Cmd
+	cg      string        // cgroup dir
 	ctl     *net.UnixConn // SOCK_SEQPACKET, one message per read
 	spawnMu sync.Mutex    // one request in flight, so replies match
 	replies chan reply
@@ -123,14 +124,16 @@ func (b *box) kill() {
 }
 
 func (d *Driver) Spawn(ctx context.Context, id string, cols, rows uint32) (sandbox.Terminal, error) {
-	d.mu.Lock()
-	b := d.boxes[id]
-	d.mu.Unlock()
-	if b == nil {
-		return nil, sandbox.ErrNotFound
+	b, err := d.box(id)
+	if err != nil {
+		return nil, err
 	}
 	b.spawnMu.Lock()
 	defer b.spawnMu.Unlock()
+	ooms, err := oomKills(b.cg)
+	if err != nil {
+		return nil, err
+	}
 	if _, err := b.ctl.Write(fmt.Appendf(nil, "spawn %d %d", cols, rows)); err != nil {
 		return nil, err
 	}
@@ -141,15 +144,18 @@ func (d *Driver) Spawn(ctx context.Context, id string, cols, rows uint32) (sandb
 	if t == nil {
 		return nil, errors.New("native: init sent no terminal")
 	}
+	t.cg, t.oomBefore = b.cg, ooms
 	return t, nil
 }
 
 // terminal is the PTY master; the shell's exit comes from init.
 type terminal struct {
 	*os.File
-	done chan struct{}
-	code int
-	err  error
+	done      chan struct{}
+	code      int
+	err       error
+	cg        string
+	oomBefore uint64 // oom_kill count at spawn, so older OOMs do not count
 }
 
 func (t *terminal) Resize(cols, rows uint32) error {
@@ -166,7 +172,13 @@ func (t *terminal) Resize(cols, rows uint32) error {
 func (t *terminal) Wait(ctx context.Context) (int, bool, error) {
 	select {
 	case <-t.done:
-		return t.code, false, t.err // shortcut: oom always false until the cgroup step
+		if t.cg != "" {
+			// memory.oom.group takes init too, so its exit report for the shell may never come
+			if n, err := oomKills(t.cg); err == nil && n > t.oomBefore {
+				return 137, true, nil
+			}
+		}
+		return t.code, false, t.err
 	case <-ctx.Done():
 		return 0, false, ctx.Err()
 	}

@@ -18,6 +18,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -35,12 +36,12 @@ var (
 	idMap     = []syscall.SysProcIDMap{{ContainerID: 0, HostID: hostID, Size: idCount}}
 	validName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`) // ids and images become paths
 
-	// shortcut: no cgroups yet, so no Stats and no check primitives; next build steps add them.
 	errNotImplemented = errors.New("native: not implemented yet")
 )
 
 type Driver struct {
 	images, state, init string
+	cgroups             string // cgroup v2 root, sandboxes go in shellcamp/s-<id>; a field so tests can fake it
 	mu                  sync.Mutex
 	boxes               map[string]*box
 }
@@ -64,14 +65,53 @@ func New(images, state, init string) (*Driver, error) {
 	if err := os.Chmod(state, 0o710); err != nil {
 		return nil, err
 	}
-	return &Driver{images: images, state: state, init: init, boxes: map[string]*box{}}, nil
+	// shortcut: cgroup root fixed to /sys/fs/cgroup, add a flag when the daemon runs in a delegated systemd subtree.
+	d := &Driver{images: images, state: state, init: init, cgroups: "/sys/fs/cgroup", boxes: map[string]*box{}}
+	if err := d.setupCgroups(); err != nil {
+		return nil, err
+	}
+	ids, err := d.leftovers()
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for _, id := range ids { // a crashed run's sandboxes, so List starts clean
+		if err := d.teardown(ctx, id, nil); err != nil {
+			return nil, err
+		}
+	}
+	return d, nil
+}
+
+// leftovers finds sandboxes in the state dir and the cgroup tree.
+func (d *Driver) leftovers() ([]string, error) {
+	var ids []string
+	for _, dir := range []string{d.state, filepath.Join(d.cgroups, "shellcamp")} {
+		ents, err := os.ReadDir(dir)
+		if err != nil {
+			return nil, err
+		}
+		for _, e := range ents {
+			id, ok := e.Name(), true
+			if dir != d.state {
+				id, ok = strings.CutPrefix(id, "s-")
+			}
+			if ok && e.IsDir() && validName.MatchString(id) && !slices.Contains(ids, id) {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return ids, nil
 }
 
 func (d *Driver) Create(ctx context.Context, s sandbox.Spec) error {
 	if !validName.MatchString(s.ID) || !validName.MatchString(s.Image) {
 		return errors.New("native: bad id or image name")
 	}
-	// shortcut: memory, cpu and pids limits ignored until the cgroup step.
+	if s.Limits.MemoryMB == 0 || s.Limits.CPUMillis == 0 || s.Limits.Pids == 0 {
+		return errors.New("sandbox: memory, cpu and pids limits must be set") // same rule as docker
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.boxes[s.ID] != nil {
@@ -88,21 +128,25 @@ func (d *Driver) Create(ctx context.Context, s sandbox.Spec) error {
 	if st, _ := fi.Sys().(*syscall.Stat_t); !fi.IsDir() || st == nil || st.Uid != hostID {
 		return fmt.Errorf("native: image %s must be a directory owned by uid %d, see README", s.Image, hostID)
 	}
-	dir := filepath.Join(d.state, s.ID)
-	if err := unmount(dir); err != nil { // leftovers of a crashed run
+	if err := d.teardown(ctx, s.ID, nil); err != nil { // leftovers of a failed Create
 		return err
 	}
-	b, err := d.start(ctx, dir, lower, s.Limits.TmpfsMB)
-	if err != nil {
-		unmount(dir)
-		return err
+	cg, err := d.newCgroup(s.ID, s.Limits)
+	if err == nil {
+		var b *box
+		b, err = d.start(ctx, filepath.Join(d.state, s.ID), lower, s.Limits.TmpfsMB, cg)
+		cg.Close()
+		if err == nil {
+			b.cg = d.cgroup(s.ID)
+			d.boxes[s.ID] = b
+			return nil
+		}
 	}
-	d.boxes[s.ID] = b
-	return nil
+	return errors.Join(err, d.teardown(context.WithoutCancel(ctx), s.ID, nil))
 }
 
 // start mounts the overlay root and clones shellcamp-init into new namespaces.
-func (d *Driver) start(ctx context.Context, dir, lower string, tmpfsMB uint32) (*box, error) {
+func (d *Driver) start(ctx context.Context, dir, lower string, tmpfsMB uint32, cg *os.File) (*box, error) {
 	if tmpfsMB == 0 {
 		tmpfsMB = defaultTmpfsMB
 	}
@@ -158,6 +202,8 @@ func (d *Driver) start(ctx context.Context, dir, lower string, tmpfsMB uint32) (
 		GidMappings:                idMap,
 		GidMappingsEnableSetgroups: true, // root writes the map, so su and friends can work inside
 		Pdeathsig:                  syscall.SIGKILL,
+		UseCgroupFD:                true, // born inside its limits, no window before they apply
+		CgroupFD:                   int(cg.Fd()),
 	}
 	if err := b.cmd.Start(); err != nil {
 		b.ctl.Close()
@@ -177,11 +223,29 @@ func (d *Driver) Destroy(ctx context.Context, id string) error {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if b := d.boxes[id]; b != nil {
-		delete(d.boxes, id)
-		b.kill()
+	b := d.boxes[id]
+	delete(d.boxes, id)
+	return d.teardown(ctx, id, b)
+}
+
+// teardown kills the cgroup, waits for it to empty, unmounts, then removes
+// the cgroup. b is nil for leftovers.
+func (d *Driver) teardown(ctx context.Context, id string, b *box) error {
+	cg := d.cgroup(id)
+	err := killCgroup(ctx, cg)
+	if b != nil {
+		b.kill() // reaps init
 	}
-	return unmount(filepath.Join(d.state, id))
+	if err != nil {
+		return err
+	}
+	if err := unmount(filepath.Join(d.state, id)); err != nil {
+		return err
+	}
+	if err := os.Remove(cg); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	return nil
 }
 
 // unmount undoes start's mounts; missing ones are fine.
@@ -201,26 +265,6 @@ func (d *Driver) List(ctx context.Context) ([]string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return slices.Collect(maps.Keys(d.boxes)), nil
-}
-
-func (d *Driver) Stats(ctx context.Context, id string) (sandbox.Stats, error) {
-	return sandbox.Stats{}, errNotImplemented
-}
-
-func (d *Driver) ReadFile(ctx context.Context, id, path string) ([]byte, error) {
-	return nil, errNotImplemented
-}
-
-func (d *Driver) Processes(ctx context.Context, id string) ([]sandbox.Process, error) {
-	return nil, errNotImplemented
-}
-
-func (d *Driver) ListeningPorts(ctx context.Context, id string) ([]uint16, error) {
-	return nil, errNotImplemented
-}
-
-func (d *Driver) RunScript(ctx context.Context, id, source string) (int, []byte, error) {
-	return 0, nil, errNotImplemented
 }
 
 // fields parses an agent message "verb n1 n2 ...": exactly n unsigned ints after verb.
