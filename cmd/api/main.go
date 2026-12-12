@@ -2,6 +2,7 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"log"
 	"net/http"
@@ -25,6 +26,8 @@ func main() {
 		log.Fatal(err)
 	}
 	defer conn.Close()
+	srv := api.New(pb.NewSandboxServiceClient(conn))
+	go srv.Reconcile(context.Background())
 	log.Printf("listening on %s, daemon %s", *addr, *socket)
-	log.Fatal(http.ListenAndServe(*addr, api.New(pb.NewSandboxServiceClient(conn)).Handler(player.Index)))
+	log.Fatal(http.ListenAndServe(*addr, srv.Handler(player.Index)))
 }

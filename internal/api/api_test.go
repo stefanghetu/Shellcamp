@@ -6,7 +6,9 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -45,6 +47,14 @@ type fakeDaemon struct {
 	starts   chan *pb.AttachStart
 	slow     chan struct{} // when set, Create reports on creating and waits for it to close
 	creating chan struct{}
+
+	list      []string
+	mu        sync.Mutex
+	destroyed []string
+}
+
+func (f *fakeDaemon) List(context.Context, *pb.ListRequest) (*pb.ListResponse, error) {
+	return &pb.ListResponse{SessionIds: f.list}, nil
 }
 
 func (f *fakeDaemon) Create(ctx context.Context, _ *pb.CreateRequest) (*pb.CreateResponse, error) {
@@ -59,7 +69,10 @@ func (f *fakeDaemon) Create(ctx context.Context, _ *pb.CreateRequest) (*pb.Creat
 	return &pb.CreateResponse{}, nil
 }
 
-func (f *fakeDaemon) Destroy(context.Context, *pb.DestroyRequest) (*pb.DestroyResponse, error) {
+func (f *fakeDaemon) Destroy(_ context.Context, req *pb.DestroyRequest) (*pb.DestroyResponse, error) {
+	f.mu.Lock()
+	f.destroyed = append(f.destroyed, req.SessionId)
+	f.mu.Unlock()
 	return &pb.DestroyResponse{}, nil
 }
 
@@ -204,5 +217,26 @@ func TestCreateHangUp(t *testing.T) {
 		if time.Since(start) > 5*time.Second {
 			t.Fatal("sandbox created but not recorded after the client hung up")
 		}
+	}
+}
+
+func TestReconcile(t *testing.T) {
+	f := &fakeDaemon{list: []string{"both", "expired", "orphan"}}
+	s, _ := serve(t, f)
+	later := time.Now().Add(time.Hour)
+	s.sessions = map[string]session{
+		"both":    {user: devUser, deadline: later},
+		"expired": {user: devUser, deadline: time.Now().Add(-time.Second)},
+		"lost":    {user: devUser, deadline: later},
+	}
+	if err := s.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.sessions) != 1 || s.sessions["both"].user != devUser {
+		t.Fatalf("sessions = %v, want only both", s.sessions)
+	}
+	slices.Sort(f.destroyed)
+	if !slices.Equal(f.destroyed, []string{"expired", "orphan"}) {
+		t.Fatalf("destroyed = %v, want expired and orphan", f.destroyed)
 	}
 }

@@ -23,8 +23,9 @@ import (
 )
 
 const (
-	sessionTTL = 2 * time.Hour
-	retryAfter = "30" // seconds, when the daemon is full
+	sessionTTL     = 2 * time.Hour
+	retryAfter     = "30" // seconds, when the daemon is full
+	reconcileEvery = 30 * time.Second
 )
 
 // shortcut: one fixed dev user, replace with the JWT subject once auth lands.
@@ -137,6 +138,59 @@ func (s *Server) forget(ctx context.Context, id string) error {
 	s.drop(id)
 	_, err := s.daemon.Destroy(context.WithoutCancel(ctx), &pb.DestroyRequest{SessionId: id})
 	return err
+}
+
+// Reconcile syncs the sessions with the daemon now and every 30 s until ctx ends.
+func (s *Server) Reconcile(ctx context.Context) {
+	t := time.NewTicker(reconcileEvery)
+	defer t.Stop()
+	for {
+		if err := s.reconcile(ctx); err != nil {
+			log.Printf("reconcile: %v", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-t.C:
+		}
+	}
+}
+
+// reconcile drops sessions the daemon lost or that expired, and destroys
+// sandboxes api does not know, e.g. after an api restart.
+func (s *Server) reconcile(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	// under mu, so a create cannot land between List and the compare
+	s.mu.Lock()
+	resp, err := s.daemon.List(ctx, &pb.ListRequest{})
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	live := map[string]bool{}
+	for _, id := range resp.SessionIds {
+		live[id] = true
+	}
+	now := time.Now()
+	for id, sess := range s.sessions {
+		if !live[id] || now.After(sess.deadline) {
+			delete(s.sessions, id)
+		}
+	}
+	var orphans []string
+	for id := range live {
+		if _, ok := s.sessions[id]; !ok {
+			orphans = append(orphans, id)
+		}
+	}
+	s.mu.Unlock()
+	for _, id := range orphans {
+		if _, err := s.daemon.Destroy(ctx, &pb.DestroyRequest{SessionId: id}); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func dim(c *gin.Context, key string) uint32 {
