@@ -1,0 +1,231 @@
+package native
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/signal"
+	"strings"
+	"sync"
+	"syscall"
+
+	"golang.org/x/sys/unix"
+)
+
+const ctlFD = 3
+
+var (
+	devices = []string{"null", "zero", "full", "random", "urandom", "tty"}
+	// masked hides host details; files get /dev/null, dirs an empty read-only tmpfs.
+	// shortcut: root inside can unmount these until the capability drop step.
+	masked = []string{
+		"/proc/acpi", "/proc/asound", "/proc/interrupts", "/proc/kcore", "/proc/keys",
+		"/proc/latency_stats", "/proc/sched_debug", "/proc/scsi", "/proc/timer_list", "/proc/timer_stats",
+	}
+	shellEnv = []string{
+		"TERM=xterm-256color",
+		"HOME=/root",
+		"PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+	}
+)
+
+// Init is shellcamp-init: PID 1 of a sandbox and the daemon's agent in it.
+// The daemon starts it in the new root with fd 3 = control socket, 4 = this binary.
+func Init() error {
+	unix.CloseOnExec(ctlFD) // shells must not reach the daemon
+	if err := setup(); err != nil {
+		send(fmt.Appendf(nil, "err %v", err), nil)
+		return err
+	}
+	if err := send([]byte("ready"), nil); err != nil {
+		return err
+	}
+
+	var mu sync.Mutex // holds pty before exit for the same pid
+	shells := map[int]bool{}
+	sigs := make(chan os.Signal, 1)
+	// Go exits on these by default; as PID 1 that would end the sandbox
+	signal.Notify(sigs, unix.SIGCHLD, unix.SIGTERM, unix.SIGINT, unix.SIGHUP, unix.SIGQUIT, unix.SIGUSR1, unix.SIGUSR2)
+	go func() {
+		for s := range sigs {
+			if s == unix.SIGCHLD {
+				mu.Lock()
+				reap(shells)
+				mu.Unlock()
+			}
+		}
+	}()
+
+	buf := make([]byte, maxMsg)
+	for {
+		n, _, flags, _, err := unix.Recvmsg(ctlFD, buf, nil, 0)
+		if err == unix.EINTR {
+			continue
+		}
+		if err != nil || n == 0 {
+			return err // the daemon is gone, the sandbox goes with it
+		}
+		v, ok := fields(buf[:n], "spawn", 2)
+		if !ok || flags&unix.MSG_TRUNC != 0 {
+			send([]byte("err bad request"), nil)
+			continue
+		}
+		mu.Lock()
+		err = spawn(v[0], v[1], shells)
+		mu.Unlock()
+		if err != nil {
+			send(fmt.Appendf(nil, "err %v", err), nil)
+		}
+	}
+}
+
+func send(msg, oob []byte) error {
+	return unix.Sendmsg(ctlFD, msg[:min(len(msg), maxMsg)], oob, nil, 0)
+}
+
+// setup builds the sandbox's filesystem view and pivots into it.
+func setup() error {
+	unix.Close(4)
+	// paths are relative to the new root until the pivot
+	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
+		return fmt.Errorf("make / private: %w", err)
+	}
+	for _, p := range []string{"proc", "dev"} {
+		if err := os.MkdirAll(p, 0o755); err != nil {
+			return err
+		}
+	}
+	// proc before the pivot: the kernel wants a fully visible proc in the namespace to allow a new one
+	if err := unix.Mount("proc", "proc", "proc", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, ""); err != nil {
+		return fmt.Errorf("mount proc: %w", err)
+	}
+	if err := unix.Mount("tmpfs", "dev", "tmpfs", unix.MS_NOSUID|unix.MS_NOEXEC, "mode=755,size=64k"); err != nil {
+		return fmt.Errorf("mount dev: %w", err)
+	}
+	for _, n := range devices { // mknod is not allowed in a user namespace, bind the host's nodes
+		if err := os.WriteFile("dev/"+n, nil, 0o666); err != nil {
+			return err
+		}
+		if err := unix.Mount("/dev/"+n, "dev/"+n, "", unix.MS_BIND, ""); err != nil {
+			return fmt.Errorf("bind /dev/%s: %w", n, err)
+		}
+	}
+	if err := os.Mkdir("dev/pts", 0o755); err != nil {
+		return err
+	}
+	if err := unix.Mount("devpts", "dev/pts", "devpts", unix.MS_NOSUID|unix.MS_NOEXEC, "newinstance,ptmxmode=0666,mode=0620,gid=5"); err != nil {
+		return fmt.Errorf("mount devpts: %w", err)
+	}
+	links := map[string]string{"ptmx": "pts/ptmx", "fd": "/proc/self/fd", "stdin": "/proc/self/fd/0", "stdout": "/proc/self/fd/1", "stderr": "/proc/self/fd/2"}
+	for name, target := range links {
+		if err := os.Symlink(target, "dev/"+name); err != nil {
+			return err
+		}
+	}
+	for _, p := range masked {
+		if err := mask(strings.TrimPrefix(p, "/")); err != nil {
+			return fmt.Errorf("mask %s: %w", p, err)
+		}
+	}
+	if err := unix.PivotRoot(".", "."); err != nil {
+		return fmt.Errorf("pivot_root: %w", err)
+	}
+	if err := unix.Unmount(".", unix.MNT_DETACH); err != nil { // the old root, stacked on top
+		return fmt.Errorf("detach old root: %w", err)
+	}
+	if err := unix.Chdir("/"); err != nil {
+		return err
+	}
+	if err := unix.Sethostname([]byte("shellcamp")); err != nil {
+		return err
+	}
+	return loUp()
+}
+
+func mask(p string) error {
+	fi, err := os.Stat(p)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if fi.IsDir() {
+		return unix.Mount("tmpfs", p, "tmpfs", unix.MS_RDONLY, "")
+	}
+	return unix.Mount("dev/null", p, "", unix.MS_BIND, "")
+}
+
+func loUp() error {
+	fd, err := unix.Socket(unix.AF_INET, unix.SOCK_DGRAM|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(fd)
+	ifr, err := unix.NewIfreq("lo")
+	if err != nil {
+		return err
+	}
+	if err := unix.IoctlIfreq(fd, unix.SIOCGIFFLAGS, ifr); err != nil {
+		return err
+	}
+	ifr.SetUint16(ifr.Uint16() | unix.IFF_UP)
+	return unix.IoctlIfreq(fd, unix.SIOCSIFFLAGS, ifr)
+}
+
+// spawn starts a shell on a new PTY and sends the master to the daemon.
+func spawn(cols, rows uint32, shells map[int]bool) error {
+	master, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return err
+	}
+	defer unix.Close(master)
+	if err := unix.IoctlSetPointerInt(master, unix.TIOCSPTLCK, 0); err != nil { // unlockpt
+		return err
+	}
+	slave, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(master), unix.TIOCGPTPEER, unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC)
+	if errno != 0 {
+		return errno
+	}
+	defer unix.Close(int(slave))
+	if err := unix.IoctlSetWinsize(master, unix.TIOCSWINSZ, &unix.Winsize{Col: uint16(cols), Row: uint16(rows)}); err != nil {
+		return err
+	}
+	sh := "/bin/sh"
+	if _, err := os.Stat("/bin/bash"); err == nil {
+		sh = "/bin/bash"
+	}
+	pid, err := syscall.ForkExec(sh, []string{sh, "-l"}, &syscall.ProcAttr{
+		Dir:   "/",
+		Env:   shellEnv,
+		Files: []uintptr{slave, slave, slave},
+		Sys:   &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0},
+	})
+	if err != nil {
+		return err
+	}
+	shells[pid] = true
+	return send(fmt.Appendf(nil, "pty %d", pid), unix.UnixRights(master))
+}
+
+// reap collects every exited child, PID 1's job, and reports the shells.
+func reap(shells map[int]bool) {
+	for {
+		var ws unix.WaitStatus
+		pid, err := unix.Wait4(-1, &ws, unix.WNOHANG, nil)
+		if err == unix.EINTR {
+			continue
+		}
+		if err != nil || pid <= 0 {
+			return
+		}
+		if shells[pid] {
+			delete(shells, pid)
+			code := ws.ExitStatus()
+			if ws.Signaled() {
+				code = 128 + int(ws.Signal())
+			}
+			send(fmt.Appendf(nil, "exit %d %d", pid, code), nil)
+		}
+	}
+}

@@ -1,0 +1,241 @@
+// package native is the custom runtime: namespaces and an overlay root,
+// with shellcamp-init as PID 1 and agent inside each sandbox.
+package native
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"maps"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+
+	"golang.org/x/sys/unix"
+
+	"github.com/ursus161/shellcamp/internal/sandbox"
+)
+
+const (
+	hostID         = 100000 // root inside every sandbox, like docker userns-remap
+	idCount        = 65536
+	defaultTmpfsMB = 256
+	maxMsg         = 128 // agent messages are untrusted, a longer one ends the connection
+)
+
+var (
+	idMap     = []syscall.SysProcIDMap{{ContainerID: 0, HostID: hostID, Size: idCount}}
+	validName = regexp.MustCompile(`^[a-z0-9][a-z0-9._-]{0,63}$`) // ids and images become paths
+
+	// shortcut: no cgroups yet, so no Stats and no check primitives; next build steps add them.
+	errNotImplemented = errors.New("native: not implemented yet")
+)
+
+type Driver struct {
+	images, state, init string
+	mu                  sync.Mutex
+	boxes               map[string]*box
+}
+
+// New takes the image root, a directory for per-sandbox mounts and the
+// shellcamp-init binary.
+func New(images, state, init string) (*Driver, error) {
+	if os.Geteuid() != 0 {
+		return nil, errors.New("native driver needs root")
+	}
+	if _, err := os.Stat(init); err != nil {
+		return nil, err
+	}
+	// init chdirs into its root by path after the clone, as the sandbox's root (host gid 100000)
+	if err := os.MkdirAll(state, 0o710); err != nil {
+		return nil, err
+	}
+	if err := os.Chown(state, 0, hostID); err != nil {
+		return nil, err
+	}
+	if err := os.Chmod(state, 0o710); err != nil {
+		return nil, err
+	}
+	return &Driver{images: images, state: state, init: init, boxes: map[string]*box{}}, nil
+}
+
+func (d *Driver) Create(ctx context.Context, s sandbox.Spec) error {
+	if !validName.MatchString(s.ID) || !validName.MatchString(s.Image) {
+		return errors.New("native: bad id or image name")
+	}
+	// shortcut: memory, cpu and pids limits ignored until the cgroup step.
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.boxes[s.ID] != nil {
+		return nil
+	}
+	lower := filepath.Join(d.images, s.Image)
+	fi, err := os.Stat(lower)
+	if errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("%w: image %s", sandbox.ErrNotFound, s.Image)
+	}
+	if err != nil {
+		return err
+	}
+	if st, _ := fi.Sys().(*syscall.Stat_t); !fi.IsDir() || st == nil || st.Uid != hostID {
+		return fmt.Errorf("native: image %s must be a directory owned by uid %d, see README", s.Image, hostID)
+	}
+	dir := filepath.Join(d.state, s.ID)
+	if err := unmount(dir); err != nil { // leftovers of a crashed run
+		return err
+	}
+	b, err := d.start(ctx, dir, lower, s.Limits.TmpfsMB)
+	if err != nil {
+		unmount(dir)
+		return err
+	}
+	d.boxes[s.ID] = b
+	return nil
+}
+
+// start mounts the overlay root and clones shellcamp-init into new namespaces.
+func (d *Driver) start(ctx context.Context, dir, lower string, tmpfsMB uint32) (*box, error) {
+	if tmpfsMB == 0 {
+		tmpfsMB = defaultTmpfsMB
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil, err
+	}
+	if err := unix.Mount("tmpfs", dir, "tmpfs", unix.MS_NOSUID|unix.MS_NODEV, fmt.Sprintf("size=%dm,mode=0710,gid=%d", tmpfsMB, hostID)); err != nil {
+		return nil, fmt.Errorf("mount tmpfs: %w", err)
+	}
+	upper, work, root := filepath.Join(dir, "upper"), filepath.Join(dir, "work"), filepath.Join(dir, "root")
+	for _, p := range []string{upper, work, root} {
+		if err := os.Mkdir(p, 0o755); err != nil {
+			return nil, err
+		}
+	}
+	if err := os.Chown(upper, hostID, hostID); err != nil { // the overlay root takes its owner from upper
+		return nil, err
+	}
+	opts := fmt.Sprintf("lowerdir=%s,upperdir=%s,workdir=%s", lower, upper, work)
+	if err := unix.Mount("overlay", root, "overlay", unix.MS_NODEV, opts); err != nil {
+		return nil, fmt.Errorf("mount overlay: %w", err)
+	}
+
+	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	ours, theirs := os.NewFile(uintptr(fds[0]), "ctl"), os.NewFile(uintptr(fds[1]), "ctl")
+	defer theirs.Close()
+	c, err := net.FileConn(ours)
+	ours.Close()
+	if err != nil {
+		return nil, err
+	}
+	b := &box{ctl: c.(*net.UnixConn), replies: make(chan reply, 1), dead: make(chan struct{}), shells: map[uint32]*terminal{}}
+	bin, err := os.Open(d.init)
+	if err != nil {
+		b.ctl.Close()
+		return nil, err
+	}
+	defer bin.Close()
+
+	// init gets fd 3 = control socket, 4 = its binary. The binary goes by fd
+	// because the sandbox's root may not traverse its host path. The root goes
+	// by path: an fd opened before the clone points into the old mount namespace.
+	b.cmd = exec.Command("/proc/self/fd/4")
+	b.cmd.Dir = root
+	b.cmd.ExtraFiles = []*os.File{theirs, bin}
+	b.cmd.SysProcAttr = &syscall.SysProcAttr{
+		Cloneflags: unix.CLONE_NEWUSER | unix.CLONE_NEWPID | unix.CLONE_NEWNS | unix.CLONE_NEWNET |
+			unix.CLONE_NEWIPC | unix.CLONE_NEWUTS | unix.CLONE_NEWCGROUP,
+		UidMappings:                idMap,
+		GidMappings:                idMap,
+		GidMappingsEnableSetgroups: true, // root writes the map, so su and friends can work inside
+		Pdeathsig:                  syscall.SIGKILL,
+	}
+	if err := b.cmd.Start(); err != nil {
+		b.ctl.Close()
+		return nil, err
+	}
+	go b.read()
+	if _, err := b.await(ctx); err != nil { // "ready" once init has pivoted
+		b.kill()
+		return nil, err
+	}
+	return b, nil
+}
+
+func (d *Driver) Destroy(ctx context.Context, id string) error {
+	if !validName.MatchString(id) {
+		return nil // never created
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if b := d.boxes[id]; b != nil {
+		delete(d.boxes, id)
+		b.kill()
+	}
+	return unmount(filepath.Join(d.state, id))
+}
+
+// unmount undoes start's mounts; missing ones are fine.
+func unmount(dir string) error {
+	for _, p := range []string{filepath.Join(dir, "root"), dir} {
+		if err := unix.Unmount(p, unix.MNT_DETACH); err != nil && err != unix.EINVAL && err != unix.ENOENT {
+			return fmt.Errorf("unmount %s: %w", p, err)
+		}
+	}
+	if err := os.Remove(dir); err != nil && !errors.Is(err, fs.ErrNotExist) { // not RemoveAll: never recurse into a mount
+		return err
+	}
+	return nil
+}
+
+func (d *Driver) List(ctx context.Context) ([]string, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return slices.Collect(maps.Keys(d.boxes)), nil
+}
+
+func (d *Driver) Stats(ctx context.Context, id string) (sandbox.Stats, error) {
+	return sandbox.Stats{}, errNotImplemented
+}
+
+func (d *Driver) ReadFile(ctx context.Context, id, path string) ([]byte, error) {
+	return nil, errNotImplemented
+}
+
+func (d *Driver) Processes(ctx context.Context, id string) ([]sandbox.Process, error) {
+	return nil, errNotImplemented
+}
+
+func (d *Driver) ListeningPorts(ctx context.Context, id string) ([]uint16, error) {
+	return nil, errNotImplemented
+}
+
+func (d *Driver) RunScript(ctx context.Context, id, source string) (int, []byte, error) {
+	return 0, nil, errNotImplemented
+}
+
+// fields parses an agent message "verb n1 n2 ...": exactly n unsigned ints after verb.
+func fields(msg []byte, verb string, n int) ([]uint32, bool) {
+	f := strings.Split(string(msg), " ")
+	if len(f) != n+1 || f[0] != verb {
+		return nil, false
+	}
+	v := make([]uint32, n)
+	for i, s := range f[1:] {
+		x, err := strconv.ParseUint(s, 10, 32)
+		if err != nil {
+			return nil, false
+		}
+		v[i] = uint32(x)
+	}
+	return v, true
+}
