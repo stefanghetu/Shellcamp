@@ -16,7 +16,9 @@ import (
 	"google.golang.org/grpc"
 
 	"github.com/ursus161/shellcamp/internal/daemon"
+	"github.com/ursus161/shellcamp/internal/sandbox"
 	"github.com/ursus161/shellcamp/internal/sandbox/docker"
+	"github.com/ursus161/shellcamp/internal/sandbox/native"
 	pb "github.com/ursus161/shellcamp/proto/shellcamp"
 )
 
@@ -24,17 +26,15 @@ func main() {
 	socket := flag.String("socket", "/run/shellcamp/shellcampd.sock", "unix socket to listen on")
 	driver := flag.String("driver", "docker", "sandbox driver: docker or native")
 	maxSessions := flag.Int("max-sessions", 50, "sessions allowed at once")
+	images := flag.String("images", "/var/lib/shellcamp/images", "native: one unpacked rootfs per subdirectory")
 	flag.Parse()
-	if err := run(*socket, *driver, *maxSessions); err != nil {
+	if err := run(*socket, *driver, *images, *maxSessions); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(socket, driver string, maxSessions int) error {
-	if driver != "docker" {
-		return errors.New("driver " + driver + " not implemented yet")
-	}
-	d, err := docker.New()
+func run(socket, driver, images string, maxSessions int) error {
+	d, err := newDriver(driver, images)
 	if err != nil {
 		return err
 	}
@@ -76,4 +76,19 @@ func run(socket, driver string, maxSessions int) error {
 		return err
 	}
 	return destroyAll() // sandboxes would outlive their deadline timers otherwise
+}
+
+func newDriver(driver, images string) (sandbox.Driver, error) {
+	switch driver {
+	case "docker":
+		return docker.New()
+	case "native":
+		exe, err := os.Executable()
+		if err != nil {
+			return nil, err
+		}
+		// not under the socket dir: sandboxes must traverse the state dir, never the socket's
+		return native.New(images, "/run/shellcamp-sandboxes", filepath.Join(filepath.Dir(exe), "shellcamp-init"))
+	}
+	return nil, errors.New("unknown driver " + driver)
 }

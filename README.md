@@ -61,11 +61,32 @@ sc check s1 '{"checks":[{"portListening":{"port":80}}]}'
 sc rm s1
 ```
 
+### Native driver
+
+Needs root. Images are directories under `-images` (default `/var/lib/shellcamp/images`), one unpacked rootfs each, owned by the sandbox UID range: host 100000-165535 is 0-65535 inside, so 100000 is root. To make `alpine` from Docker (util-linux >= 2.39; tar reports the device nodes it cannot create, that is fine):
+
+```
+sudo install -d -o 100000 -g 100000 /var/lib/shellcamp/images/alpine
+c=$(docker create alpine)
+docker export $c | sudo unshare --map-users=0:100000:65536 --map-groups=0:100000:65536 \
+  --setuid 0 --setgid 0 tar -x -C /var/lib/shellcamp/images/alpine
+docker rm $c
+```
+
+The daemon mounts an overlay per sandbox, so give it a private mount namespace: `PrivateMounts=yes` under systemd, `unshare -m` by hand. `shellcamp-init` must sit next to `shellcampd`.
+
+```
+make build
+sudo unshare -m --propagation private bin/shellcampd -driver native
+sudo bin/sandboxctl create s1 && sudo bin/sandboxctl attach s1
+```
+
 ## Layout
 
 - `proto/`: the api <-> shellcampd contract and its generated Go code
 - `internal/sandbox/`: the `Driver` interface every runtime implements
+- `internal/sandbox/native/`: the native driver and shellcamp-init's agent
 - `internal/sandbox/docker/`: the Docker driver, the fallback runtime
 - `internal/sandbox/checks/`: lab step checks, shared by every driver
 - `internal/daemon/`: the gRPC server: sessions, scrollback, deadlines
-- `cmd/shellcampd/`, `cmd/sandboxctl/`: the daemon and its dev CLI
+- `cmd/shellcampd/`, `cmd/sandboxctl/`, `cmd/shellcamp-init/`: the daemon, its dev CLI and the sandbox PID 1
