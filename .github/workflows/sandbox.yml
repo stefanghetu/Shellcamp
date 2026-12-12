@@ -1,0 +1,30 @@
+name: sandbox
+
+# Vet and tests, then the native driver's root-only test: runners have passwordless sudo.
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: alpine image, for docker and native tests
+        # README recipe; tar fails on the device nodes it cannot create, so check the result instead
+        run: |
+          docker pull alpine
+          sudo install -d -o 100000 -g 100000 /var/lib/shellcamp/images/alpine
+          c=$(docker create alpine)
+          docker export "$c" | sudo unshare --map-users=0:100000:65536 --map-groups=0:100000:65536 \
+            --setuid 0 --setgid 0 tar -x -C /var/lib/shellcamp/images/alpine || true
+          docker rm "$c"
+          test -x /var/lib/shellcamp/images/alpine/bin/busybox
+      - run: go vet ./... && go test ./...
+      - name: native driver as root
+        run: |
+          go test -c -o native.test ./internal/sandbox/native
+          sudo ./native.test -test.run TestNative -test.v
