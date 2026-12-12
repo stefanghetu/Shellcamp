@@ -77,6 +77,8 @@ docker rm $c
 
 The daemon mounts an overlay per sandbox, so give it a private mount namespace: `PrivateMounts=yes` under systemd, `unshare -m` by hand. `shellcamp-init` must sit next to `shellcampd`.
 
+Limits come from cgroup v2: each sandbox gets `/sys/fs/cgroup/shellcamp/s-<id>` (memory without swap, pids, cpu; an OOM ends the whole sandbox) and is born in it. Checks read the sandbox from outside: files through its overlay, processes from its cgroup, ports from its network namespace; script checks are not there yet on native. A cgroup that enables controllers for children cannot hold processes itself, so the daemon must never sit in `shellcamp/` or above it in a cgroup it delegates. Under systemd that means `Delegate=yes` and the daemon in a leaf of its own subtree (`DelegateSubgroup=`). On start the daemon destroys leftover sandboxes of a crashed run.
+
 ```
 make build
 sudo unshare -m --propagation private bin/shellcampd -driver native
