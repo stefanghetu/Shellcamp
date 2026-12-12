@@ -3,6 +3,7 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"net"
 	"slices"
@@ -12,7 +13,9 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -76,15 +79,35 @@ type fakeDriver struct {
 	mu        sync.Mutex
 	terms     map[string]*fakeTerm
 	destroyed []string
+	live      map[string]bool
+	slow      chan struct{} // when set, Create waits for it to close
+	starting  int           // Creates in flight
+	peak      int
 }
 
-func (d *fakeDriver) Create(context.Context, sandbox.Spec) error { return nil }
+func (d *fakeDriver) Create(_ context.Context, s sandbox.Spec) error {
+	d.mu.Lock()
+	d.starting++
+	d.peak = max(d.peak, d.starting)
+	slow := d.slow
+	d.mu.Unlock()
+	if slow != nil {
+		<-slow
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.starting--
+	d.live[s.ID] = true
+	return nil
+}
 func (d *fakeDriver) Destroy(_ context.Context, id string) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.destroyed = append(d.destroyed, id)
+	delete(d.live, id)
 	return nil
 }
+func (d *fakeDriver) inFlight() int { d.mu.Lock(); defer d.mu.Unlock(); return d.starting }
 func (d *fakeDriver) Spawn(_ context.Context, id string, _, _ uint32) (sandbox.Terminal, error) {
 	r, w := io.Pipe()
 	d.mu.Lock()
@@ -100,9 +123,9 @@ func (d *fakeDriver) wasDestroyed(id string) bool {
 }
 
 // setup serves a Server over an in-memory connection and creates the given sessions.
-func setup(t *testing.T, maxSessions int, ids ...string) (*Server, *fakeDriver, pb.SandboxServiceClient) {
-	d := &fakeDriver{terms: map[string]*fakeTerm{}}
-	srv := New(d, maxSessions)
+func setup(t *testing.T, maxSessions, maxStarting int, ids ...string) (*Server, *fakeDriver, pb.SandboxServiceClient) {
+	d := &fakeDriver{terms: map[string]*fakeTerm{}, live: map[string]bool{}}
+	srv := New(d, maxSessions, maxStarting)
 	lis := bufconn.Listen(1 << 20)
 	gs := grpc.NewServer()
 	pb.RegisterSandboxServiceServer(gs, srv)
@@ -168,7 +191,7 @@ func eventually(t *testing.T, cond func() bool) {
 }
 
 func TestAttach(t *testing.T) {
-	srv, d, c := setup(t, 5, "s1")
+	srv, d, c := setup(t, 5, 5, "s1")
 	term := d.term("s1")
 	term.out.Write([]byte("old "))
 	sess, _ := srv.get("s1")
@@ -196,7 +219,7 @@ func TestAttach(t *testing.T) {
 }
 
 func TestAttachRO(t *testing.T) {
-	_, d, c := setup(t, 5, "s1")
+	_, d, c := setup(t, 5, 5, "s1")
 	ro := attach(t, c, "s1", pb.AttachMode_ATTACH_MODE_RO)
 	ro.Send(&pb.AttachRequest{Msg: &pb.AttachRequest_Data{Data: []byte("evil")}})
 	ro.CloseSend()
@@ -211,7 +234,7 @@ func TestAttachRO(t *testing.T) {
 }
 
 func TestDeadline(t *testing.T) {
-	_, d, c := setup(t, 5)
+	_, d, c := setup(t, 5, 5)
 	if _, err := c.Create(t.Context(), req("s1", 300*time.Millisecond)); err != nil {
 		t.Fatal(err)
 	}
@@ -220,4 +243,119 @@ func TestDeadline(t *testing.T) {
 		t.Fatalf("end = %v, %v", m, err)
 	}
 	eventually(t, func() bool { return d.wasDestroyed("s1") })
+}
+
+// slowCreates makes the fake driver's Create block until the returned func is called.
+func slowCreates(d *fakeDriver) func() {
+	ch := make(chan struct{})
+	d.mu.Lock()
+	d.slow = ch
+	d.mu.Unlock()
+	return sync.OnceFunc(func() { close(ch) })
+}
+
+// counts returns sessions, reserved slots, id locks held and sandboxes alive in the driver.
+func counts(srv *Server, d *fakeDriver) (int, int, int, int) {
+	srv.mu.Lock()
+	defer srv.mu.Unlock()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(srv.sessions), srv.reserved, len(srv.ids), len(d.live)
+}
+
+func TestCreateParallel(t *testing.T) {
+	srv, d, c := setup(t, 10, 3)
+	release := slowCreates(d)
+	defer release()
+	var wg sync.WaitGroup
+	errs := make(chan error, 6)
+	for i := range 6 {
+		wg.Go(func() { _, err := c.Create(t.Context(), req(fmt.Sprint("s", i), time.Hour)); errs <- err })
+	}
+	eventually(t, func() bool { return d.inFlight() == 3 })
+	time.Sleep(50 * time.Millisecond) // a fourth start would show up here
+	if n := d.inFlight(); n != 3 {
+		t.Fatalf("in flight = %d, want 3", n)
+	}
+	release()
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n, r, l, live := counts(srv, d); n != 6 || r != 0 || l != 0 || live != 6 || d.peak != 3 {
+		t.Fatalf("sessions %d, reserved %d, id locks %d, live %d, peak %d", n, r, l, live, d.peak)
+	}
+}
+
+func TestMaxSessionsBurst(t *testing.T) {
+	srv, d, c := setup(t, 5, 20)
+	time.AfterFunc(50*time.Millisecond, slowCreates(d)) // the whole burst checks the limit while creates are in flight
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	ok, full := 0, 0
+	for i := range 20 {
+		wg.Go(func() {
+			_, err := c.Create(t.Context(), req(fmt.Sprint("s", i), time.Hour))
+			mu.Lock()
+			defer mu.Unlock()
+			switch status.Code(err) {
+			case codes.OK:
+				ok++
+			case codes.ResourceExhausted:
+				full++
+			default:
+				t.Error(err)
+			}
+		})
+	}
+	wg.Wait()
+	if n, r, l, live := counts(srv, d); ok != 5 || full != 15 || n != 5 || r != 0 || l != 0 || live != 5 {
+		t.Fatalf("ok %d, full %d, sessions %d, reserved %d, id locks %d, live %d", ok, full, n, r, l, live)
+	}
+}
+
+func TestDestroyDuringCreate(t *testing.T) {
+	srv, d, c := setup(t, 5, 5)
+	release := slowCreates(d)
+	defer release()
+	created := make(chan error, 1)
+	go func() { _, err := c.Create(t.Context(), req("s1", time.Hour)); created <- err }()
+	eventually(t, func() bool { return d.inFlight() == 1 })
+	destroyed := make(chan error, 1)
+	go func() { _, err := c.Destroy(t.Context(), &pb.DestroyRequest{SessionId: "s1"}); destroyed <- err }()
+	time.Sleep(50 * time.Millisecond) // let destroy reach the id lock
+	release()
+	if err := <-created; err != nil {
+		t.Fatal(err)
+	}
+	if err := <-destroyed; err != nil {
+		t.Fatal(err)
+	}
+	if _, err := srv.get("s1"); status.Code(err) != codes.NotFound {
+		t.Fatalf("get after destroy: %v", err)
+	}
+	if n, r, l, live := counts(srv, d); n != 0 || r != 0 || l != 0 || live != 0 {
+		t.Fatalf("sessions %d, reserved %d, id locks %d, live %d", n, r, l, live)
+	}
+}
+
+func TestDestroyNotBlockedByCreate(t *testing.T) {
+	_, d, c := setup(t, 5, 5, "a")
+	release := slowCreates(d)
+	defer release()
+	created := make(chan error, 1)
+	go func() { _, err := c.Create(t.Context(), req("b", time.Hour)); created <- err }()
+	eventually(t, func() bool { return d.inFlight() == 1 })
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, err := c.Destroy(ctx, &pb.DestroyRequest{SessionId: "a"}); err != nil {
+		t.Fatalf("destroy a while b starts: %v", err)
+	}
+	release()
+	if err := <-created; err != nil {
+		t.Fatal(err)
+	}
 }
