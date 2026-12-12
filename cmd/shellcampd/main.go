@@ -26,19 +26,20 @@ func main() {
 	socket := flag.String("socket", "/run/shellcamp/shellcampd.sock", "unix socket to listen on")
 	driver := flag.String("driver", "docker", "sandbox driver: docker or native")
 	maxSessions := flag.Int("max-sessions", 50, "sessions allowed at once")
+	maxStarting := flag.Int("max-starting", 8, "sandbox starts allowed in flight at once")
 	images := flag.String("images", "/var/lib/shellcamp/images", "native: one unpacked rootfs per subdirectory")
 	flag.Parse()
-	if err := run(*socket, *driver, *images, *maxSessions); err != nil {
+	if err := run(*socket, *driver, *images, *maxSessions, *maxStarting); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(socket, driver, images string, maxSessions int) error {
+func run(socket, driver, images string, maxSessions, maxStarting int) error {
 	d, err := newDriver(driver, images)
 	if err != nil {
 		return err
 	}
-	srv := daemon.New(d, maxSessions)
+	srv := daemon.New(d, maxSessions, maxStarting)
 	destroyAll := func() error {
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()

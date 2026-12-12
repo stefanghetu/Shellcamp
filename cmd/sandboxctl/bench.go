@@ -39,7 +39,7 @@ func bench(ctx context.Context, c pb.SandboxServiceClient, n, cycles, nChecks in
 		})
 	}
 	wg.Wait()
-	fmt.Printf("%d concurrent starts in %v; Create is serialized in the daemon, so create RPC grows linearly with the queue\n",
+	fmt.Printf("%d concurrent starts in %v; the daemon runs at most -max-starting driver starts at once\n",
 		n, time.Since(t0).Round(time.Millisecond))
 	fmt.Printf("%-22s %5s %9s %9s %9s %9s %6s\n", "", "n", "p50", "p95", "p99", "max", "errors")
 	row("create RPC", created, 0)
