@@ -103,10 +103,12 @@ func TestProtocol(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	pty := func(msg string) *terminal {
-		r, w, _ := os.Pipe() // stands in for a PTY master
-		defer r.Close()
-		defer w.Close()
-		send(msg, int(r.Fd()))
+		f, err := os.Open("/dev/null") // a char device, stands in for a PTY master
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		send(msg, int(f.Fd()))
 		term, err := b.await(ctx)
 		if err != nil || term == nil {
 			t.Fatalf("%s: %v, %v", msg, term, err)
@@ -122,6 +124,22 @@ func TestProtocol(t *testing.T) {
 	if _, err := b.await(ctx); err == nil || !strings.Contains(err.Error(), "no shell") {
 		t.Fatalf("err reply: %v", err)
 	}
+
+	// a pty must be a char device and out a pipe, or init is lying
+	r, w, _ := os.Pipe()
+	null, _ := os.Open("/dev/null")
+	for _, c := range []struct {
+		msg string
+		f   *os.File
+	}{{"pty 5", r}, {"out 5", null}} {
+		send(c.msg, int(c.f.Fd()))
+		if term, err := b.await(ctx); term != nil || err == nil {
+			t.Fatalf("%s with the wrong fd type: %v, %v", c.msg, term, err)
+		}
+	}
+	r.Close()
+	w.Close()
+	null.Close()
 
 	t1 := pty("pty 7")
 	send("exit 7 3", -1)
@@ -218,6 +236,122 @@ func TestRunScriptProtocol(t *testing.T) {
 	}
 	if msg, _ := recv(); msg != "kill 11" {
 		t.Fatalf("after timeout init got %q, want kill 11", msg)
+	}
+}
+
+// TestRunScriptCallerGone checks that a caller ctx ending before init
+// replies kills only the script, never init, and that a script which has
+// already exited gets no kill.
+func TestRunScriptCallerGone(t *testing.T) {
+	b, peer, send := fakeInit(t)
+	d := &Driver{boxes: map[string]*box{"s": b}}
+	recv := func() string {
+		buf, oob := make([]byte, maxMsg), make([]byte, unix.CmsgSpace(4))
+		n, oobn, _, _, err := unix.Recvmsg(peer, buf, oob, unix.MSG_CMSG_CLOEXEC)
+		if err != nil {
+			t.Fatal(err)
+		}
+		closeFD(takeFD(oob[:oobn]))
+		return string(buf[:n])
+	}
+	out := func(pid int) *os.File { // sends "out pid" and returns the script's end
+		r, w, _ := os.Pipe()
+		send(fmt.Sprintf("out %d", pid), int(r.Fd()))
+		r.Close()
+		return w
+	}
+	run := func(ctx context.Context) chan error {
+		c := make(chan error, 1)
+		go func() { _, _, err := d.RunScript(ctx, "s", "true"); c <- err }()
+		return c
+	}
+
+	// the reply comes after the caller left: the script is killed, init lives
+	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
+	defer cancel()
+	c := run(ctx)
+	if msg := recv(); msg != "run" {
+		t.Fatalf("request %q", msg)
+	}
+	<-ctx.Done()
+	w := out(12)
+	defer w.Close()
+	if err := <-c; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("RunScript = %v", err)
+	}
+	if msg := recv(); msg != "kill 12" {
+		t.Fatalf("init got %q, want kill 12", msg)
+	}
+
+	// exited, but its output stays open past the ctx: no kill for a gone pgid
+	ctx, cancel = context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	c = run(ctx)
+	recv()
+	w2 := out(13)
+	defer w2.Close()
+	send("exit 13 5", -1)
+	if err := <-c; !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("RunScript = %v", err)
+	}
+
+	// init still serves, and the late reply above did not leak into this one
+	c = run(context.Background())
+	if msg := recv(); msg != "run" { // not "kill 13"
+		t.Fatalf("init got %q, want run", msg)
+	}
+	out(14).Close()
+	send("exit 14 0", -1)
+	if err := <-c; err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-b.dead:
+		t.Fatal("init connection ended")
+	default:
+	}
+}
+
+// TestCreatePlaceholder checks the bookkeeping for a Create in flight:
+// listed, not usable, and waited out by Create and Destroy.
+func TestCreatePlaceholder(t *testing.T) {
+	p := &box{starting: make(chan struct{})}
+	d := &Driver{boxes: map[string]*box{"s": p}}
+	ctx := context.Background()
+	if ids, _ := d.List(ctx); !slices.Equal(ids, []string{"s"}) {
+		t.Fatalf("List = %v", ids)
+	}
+	if _, err := d.box("s"); !errors.Is(err, sandbox.ErrNotFound) {
+		t.Fatalf("box of a starting id = %v", err)
+	}
+	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+	defer cancel()
+	if err := d.Destroy(short, "s"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("Destroy while starting = %v", err)
+	}
+	if ids, _ := d.List(ctx); len(ids) != 1 {
+		t.Fatalf("List after a cut Destroy = %v", ids)
+	}
+
+	created := make(chan error, 1)
+	spec := sandbox.Spec{ID: "s", Image: "alpine", Limits: sandbox.Limits{MemoryMB: 1, CPUMillis: 1, Pids: 1}}
+	go func() { created <- d.Create(ctx, spec) }()
+	time.Sleep(20 * time.Millisecond)
+	select {
+	case err := <-created:
+		t.Fatalf("Create returned during the start: %v", err)
+	default:
+	}
+	b := &box{}
+	d.mu.Lock()
+	d.boxes["s"] = b // what Create does when its start succeeds
+	d.mu.Unlock()
+	close(p.starting)
+	if err := <-created; err != nil {
+		t.Fatal(err)
+	}
+	if got, err := d.box("s"); got != b || err != nil {
+		t.Fatalf("box = %v, %v", got, err)
 	}
 }
 

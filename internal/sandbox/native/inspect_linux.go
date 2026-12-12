@@ -26,7 +26,7 @@ const (
 func (d *Driver) box(id string) (*box, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if b := d.boxes[id]; b != nil {
+	if b := d.boxes[id]; b != nil && b.starting == nil {
 		return b, nil
 	}
 	return nil, sandbox.ErrNotFound

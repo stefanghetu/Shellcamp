@@ -119,23 +119,60 @@ func (d *Driver) Create(ctx context.Context, s sandbox.Spec) error {
 		return errors.New("sandbox: memory, cpu and pids limits must be set") // same rule as docker
 	}
 	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.boxes[s.ID] != nil {
-		return nil
+	if b, err := d.settle(ctx, s.ID); err != nil || b != nil {
+		d.mu.Unlock()
+		return err
 	}
+	// a placeholder, so the slow start does not hold d.mu and List shows the id
+	p := &box{starting: make(chan struct{})}
+	d.boxes[s.ID] = p
+	d.mu.Unlock()
+	b, err := d.create(ctx, s)
+	d.mu.Lock()
+	if err == nil {
+		d.boxes[s.ID] = b
+	} else {
+		delete(d.boxes, s.ID)
+	}
+	d.mu.Unlock()
+	close(p.starting)
+	return err
+}
+
+// settle waits out a Create in flight for id and returns its box, nil if
+// none. d.mu is held, and released while waiting.
+func (d *Driver) settle(ctx context.Context, id string) (*box, error) {
+	for {
+		b := d.boxes[id]
+		if b == nil || b.starting == nil {
+			return b, nil
+		}
+		d.mu.Unlock()
+		select {
+		case <-b.starting:
+		case <-ctx.Done():
+		}
+		d.mu.Lock()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+	}
+}
+
+func (d *Driver) create(ctx context.Context, s sandbox.Spec) (*box, error) {
 	lower := filepath.Join(d.images, s.Image)
 	fi, err := os.Stat(lower)
 	if errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("%w: image %s", sandbox.ErrNotFound, s.Image)
+		return nil, fmt.Errorf("%w: image %s", sandbox.ErrNotFound, s.Image)
 	}
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if st, _ := fi.Sys().(*syscall.Stat_t); !fi.IsDir() || st == nil || st.Uid != hostID {
-		return fmt.Errorf("native: image %s must be a directory owned by uid %d, see README", s.Image, hostID)
+		return nil, fmt.Errorf("native: image %s must be a directory owned by uid %d, see README", s.Image, hostID)
 	}
 	if err := d.teardown(ctx, s.ID, nil); err != nil { // leftovers of a failed Create
-		return err
+		return nil, err
 	}
 	cg, err := d.newCgroup(s.ID, s.Limits)
 	if err == nil {
@@ -144,11 +181,10 @@ func (d *Driver) Create(ctx context.Context, s sandbox.Spec) error {
 		cg.Close()
 		if err == nil {
 			b.cg = d.cgroup(s.ID)
-			d.boxes[s.ID] = b
-			return nil
+			return b, nil
 		}
 	}
-	return errors.Join(err, d.teardown(context.WithoutCancel(ctx), s.ID, nil))
+	return nil, errors.Join(err, d.teardown(context.WithoutCancel(ctx), s.ID, nil))
 }
 
 // start mounts the overlay root and clones shellcamp-init into new namespaces.
@@ -236,12 +272,15 @@ func (d *Driver) Destroy(ctx context.Context, id string) error {
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	b := d.boxes[id]
+	b, err := d.settle(ctx, id) // a starting box is torn down once it is up
+	if err != nil {
+		return err // still listed, so a later Destroy retries
+	}
 	delete(d.boxes, id)
 	// a cancelled caller must not leave the mounts and cgroup of a box List no longer shows
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second) // short: d.mu is held
 	defer cancel()
-	err := d.teardown(ctx, id, b)
+	err = d.teardown(ctx, id, b)
 	if err != nil && b != nil {
 		d.boxes[id] = b // so List keeps it and a later Destroy retries
 	}

@@ -19,6 +19,10 @@ import (
 
 var errInitGone = errors.New("native: sandbox init exited")
 
+// replyTimeout bounds how long init may take to answer a request; past it the
+// agent is stuck and the sandbox is killed.
+const replyTimeout = 10 * time.Second
+
 // box is one running sandbox, seen through its init.
 type box struct {
 	cmd     *exec.Cmd
@@ -28,6 +32,8 @@ type box struct {
 	replies chan reply
 	dead    chan struct{}        // closed when the agent connection ends
 	shells  map[uint32]*terminal // by pid inside, only read touches it
+
+	starting chan struct{} // set only on Create's placeholder, closed once it is replaced or gone
 }
 
 type reply struct {
@@ -66,10 +72,13 @@ func (b *box) read() {
 		}
 		var r reply
 		v, ok := fields(msg, "pty", 1)
+		kind := uint32(unix.S_IFCHR)
 		if !ok {
 			v, ok = fields(msg, "out", 1)
+			kind = unix.S_IFIFO
 		}
-		if ok && fd >= 0 {
+		var st unix.Stat_t // init is untrusted: only a PTY or a pipe may become a terminal
+		if ok && fd >= 0 && unix.Fstat(fd, &st) == nil && st.Mode&unix.S_IFMT == kind {
 			unix.SetNonblock(fd, true) // so Close unblocks a pending Read
 			r.t = &terminal{File: os.NewFile(uintptr(fd), "pty"), pid: v[0], done: make(chan struct{})}
 			b.shells[v[0]] = r.t
@@ -137,11 +146,32 @@ func (b *box) request(ctx context.Context, msg, oob []byte) (*terminal, error) {
 	if _, _, err := b.ctl.WriteMsgUnix(msg, oob, nil); err != nil {
 		return nil, err
 	}
-	t, err := b.await(ctx)
+	// The caller's ctx must not kill init, only a stuck agent does: wait for
+	// the reply even past it, or it would reach the next request.
+	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), replyTimeout)
+	defer cancel()
+	t, err := b.await(actx)
 	if err == nil && t == nil {
 		err = errors.New("native: init sent no process")
 	}
+	if err == nil && ctx.Err() != nil {
+		b.stop(t)
+		t.Close()
+		return nil, ctx.Err()
+	}
 	return t, err
+}
+
+// stop kills t's process group, unless t has exited: its pgid may be reused by then.
+func (b *box) stop(t *terminal) bool {
+	select {
+	case <-t.done:
+		return false
+	default:
+		// shortcut: kills the process group, a child that calls setsid escapes; give scripts their own cgroup if that matters.
+		b.ctl.Write(fmt.Appendf(nil, "kill %d", t.pid)) // init never replies to kill, so no request lock
+		return true
+	}
 }
 
 func (d *Driver) Spawn(ctx context.Context, id string, cols, rows uint32) (sandbox.Terminal, error) {
@@ -185,21 +215,27 @@ func (d *Driver) RunScript(ctx context.Context, id, source string) (int, []byte,
 		return 0, nil, err
 	}
 	defer t.Close()
-	stop := context.AfterFunc(ctx, func() { t.SetReadDeadline(time.Now()) })
-	defer stop()
+	if err := t.SetReadDeadline(time.Time{}); err != nil { // no deadline support means a read the ctx cannot end
+		b.stop(t)
+		return 0, nil, err
+	}
+	stopRead := context.AfterFunc(ctx, func() { t.SetReadDeadline(time.Now()) })
+	defer stopRead()
 	// shortcut: reads until every writer is gone, so a background job holding stdout runs the script into its timeout, as on docker.
 	var buf bytes.Buffer
 	_, err = io.Copy(&buf, io.LimitReader(t, maxOutput))
 	if err == nil {
 		_, err = io.Copy(io.Discard, t) // drain past the cap, or the script blocks on a full pipe
 	}
+	read := err == nil
 	code := 0
-	if err == nil {
+	if read {
 		code, _, err = t.Wait(ctx)
 	}
 	if ctx.Err() != nil {
-		// shortcut: kills the script's process group, a child that calls setsid escapes; give scripts their own cgroup if that matters.
-		b.ctl.Write(fmt.Appendf(nil, "kill %d", t.pid)) // init never replies to kill, so no request lock
+		if !b.stop(t) && read {
+			return t.code, buf.Bytes(), t.err // it ended in time, only Wait lost the race
+		}
 		return 0, buf.Bytes(), ctx.Err()
 	}
 	return code, buf.Bytes(), err
