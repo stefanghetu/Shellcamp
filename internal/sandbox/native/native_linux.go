@@ -135,7 +135,7 @@ func (d *Driver) Create(ctx context.Context, s sandbox.Spec) error {
 	cg, err := d.newCgroup(s.ID, s.Limits)
 	if err == nil {
 		var b *box
-		b, err = d.start(ctx, filepath.Join(d.state, s.ID), lower, s.Limits.TmpfsMB, cg)
+		b, err = d.start(ctx, filepath.Join(d.state, s.ID), lower, s, cg)
 		cg.Close()
 		if err == nil {
 			b.cg = d.cgroup(s.ID)
@@ -147,7 +147,8 @@ func (d *Driver) Create(ctx context.Context, s sandbox.Spec) error {
 }
 
 // start mounts the overlay root and clones shellcamp-init into new namespaces.
-func (d *Driver) start(ctx context.Context, dir, lower string, tmpfsMB uint32, cg *os.File) (*box, error) {
+func (d *Driver) start(ctx context.Context, dir, lower string, s sandbox.Spec, cg *os.File) (*box, error) {
+	tmpfsMB := s.Limits.TmpfsMB
 	if tmpfsMB == 0 {
 		tmpfsMB = defaultTmpfsMB
 	}
@@ -193,7 +194,11 @@ func (d *Driver) start(ctx context.Context, dir, lower string, tmpfsMB uint32, c
 	// init gets fd 3 = control socket, 4 = its binary. The binary goes by fd
 	// because the sandbox's root may not traverse its host path. The root goes
 	// by path: an fd opened before the clone points into the old mount namespace.
-	b.cmd = exec.Command("/proc/self/fd/4")
+	var args []string
+	if s.Profile == sandbox.ProfileSyslab {
+		args = []string{"syslab"}
+	}
+	b.cmd = exec.Command("/proc/self/fd/4", args...)
 	b.cmd.Dir = root
 	b.cmd.ExtraFiles = []*os.File{theirs, bin}
 	b.cmd.SysProcAttr = &syscall.SysProcAttr{

@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -17,7 +18,7 @@ const ctlFD = 3
 var (
 	devices = []string{"null", "zero", "full", "random", "urandom", "tty"}
 	// masked hides host details; files get /dev/null, dirs an empty read-only tmpfs.
-	// shortcut: root inside can unmount these until the capability drop step.
+	// shortcut: syslab root keeps SYS_ADMIN and umount, so it can unmount these; lock them in a child mount namespace if syslab must not see them.
 	masked = []string{
 		"/proc/acpi", "/proc/asound", "/proc/interrupts", "/proc/kcore", "/proc/keys",
 		"/proc/latency_stats", "/proc/sched_debug", "/proc/scsi", "/proc/timer_list", "/proc/timer_stats",
@@ -30,10 +31,16 @@ var (
 )
 
 // Init is shellcamp-init: PID 1 of a sandbox and the daemon's agent in it.
-// The daemon starts it in the new root with fd 3 = control socket, 4 = this binary.
+// The daemon starts it in the new root with fd 3 = control socket, 4 = this
+// binary, and argument "syslab" for that profile.
 func Init() error {
 	unix.CloseOnExec(ctlFD) // shells must not reach the daemon
-	if err := setup(); err != nil {
+	err := setup()
+	if err == nil {
+		runtime.LockOSThread() // harden is per thread, spawn forks shells from this one
+		err = harden(len(os.Args) > 1 && os.Args[1] == "syslab")
+	}
+	if err != nil {
 		send(fmt.Appendf(nil, "err %v", err), nil)
 		return err
 	}

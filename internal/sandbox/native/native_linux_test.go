@@ -217,10 +217,23 @@ func TestNative(t *testing.T) {
 	if s, err := d.Stats(ctx, id); err != nil || s.Pids < 3 || s.MemoryBytes == 0 || s.CPUUsageUsec == 0 {
 		t.Errorf("Stats = %+v, %v", s, err)
 	}
+	// confinement, see harden; markers are computed so the echoed input never matches
+	term.Write([]byte(`grep CapBnd /proc/self/status; grep -E 'NoNewPrivs|Seccomp:' /proc/self/status
+unshare -U true 2>&1 | grep -q 'not permitted' && echo deny-$((40+1))
+mount -t tmpfs x /mnt 2>&1 | grep -q 'not permitted' && echo deny-$((40+2))
+umount /proc/kcore 2>&1 | grep -q 'not permitted' && echo deny-$((40+3))
+kill -ALRM 1; sleep 1; echo alive-$((3*3))
+`))
+	out := readUntil(t, term, "alive-9") // init survived the signal, or its exit would have taken the shell
+	for _, want := range []string{"CapBnd:\t00000000a80425fb", "NoNewPrivs:\t1", "Seccomp:\t2", "deny-41", "deny-42", "deny-43"} {
+		if !strings.Contains(out, want) {
+			t.Errorf("no %q in %q", want, out)
+		}
+	}
 	term.Write([]byte("echo ok-$((6*7)) $(id -u) $(hostname) $(stty size); exit 3\n"))
-	out, _ := io.ReadAll(term) // ends with EIO once the shell is gone
-	if !strings.Contains(string(out), "ok-42 0 shellcamp 30 100") {
-		t.Fatalf("terminal output %q", out)
+	all, _ := io.ReadAll(term) // ends with EIO once the shell is gone
+	if !strings.Contains(string(all), "ok-42 0 shellcamp 30 100") {
+		t.Fatalf("terminal output %q", all)
 	}
 	if code, oom, err := term.Wait(ctx); err != nil || code != 3 || oom {
 		t.Fatalf("Wait = %d, %v, %v", code, oom, err)
@@ -280,8 +293,9 @@ func TestNative(t *testing.T) {
 	}
 }
 
-// readUntil reads the terminal until want shows up, or fails after 20s.
-func readUntil(t *testing.T, term sandbox.Terminal, want string) {
+// readUntil reads the terminal until want shows up, or fails after 20s, and
+// returns what it read.
+func readUntil(t *testing.T, term sandbox.Terminal, want string) string {
 	t.Helper()
 	f := term.(*terminal)
 	f.SetReadDeadline(time.Now().Add(20 * time.Second))
@@ -295,6 +309,7 @@ func readUntil(t *testing.T, term sandbox.Terminal, want string) {
 			t.Fatalf("waiting for %q: %v, got %q", want, err, out)
 		}
 	}
+	return string(out)
 }
 
 func eventually(f func() bool) bool {
