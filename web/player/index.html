@@ -73,8 +73,11 @@ async function connect() {
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
   ws = new WebSocket(`${proto}://${location.host}/api/v1/sessions/${sid}/terminal?ticket=${ticket}&cols=${term.cols}&rows=${term.rows}`);
   ws.binaryType = 'arraybuffer';
-  ws.onopen = () => { retry = 0; prev = null; term.reset(); term.focus(); say('connected'); };
+  // reset on the first message, not on open: with the daemon down api accepts the socket and closes it at once
+  let fresh = true;
+  ws.onopen = () => { term.focus(); say('connected'); };
   ws.onmessage = e => {
+    if (fresh) { fresh = false; retry = 0; prev = null; term.reset(); }
     if (typeof e.data !== 'string') return term.write(new Uint8Array(e.data));
     const m = JSON.parse(e.data);
     if (m.type === 'stats') {

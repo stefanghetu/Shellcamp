@@ -27,6 +27,10 @@ func main() {
 	}
 	defer conn.Close()
 	srv := api.New(pb.NewSandboxServiceClient(conn))
+	// before serving and reconciling: a reconcile with no sessions would destroy every sandbox
+	if err := srv.Adopt(context.Background()); err != nil {
+		log.Fatalf("adopt daemon sessions: %v", err)
+	}
 	go srv.Reconcile(context.Background())
 	log.Printf("listening on %s, daemon %s", *addr, *socket)
 	log.Fatal(http.ListenAndServe(*addr, srv.Handler(player.Index)))

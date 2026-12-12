@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"log"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -26,6 +27,8 @@ const (
 	sessionTTL     = 2 * time.Hour
 	retryAfter     = "30" // seconds, when the daemon is full
 	reconcileEvery = 30 * time.Second
+	createTimeout  = 90 * time.Second
+	destroyTimeout = 30 * time.Second
 )
 
 // shortcut: one fixed dev user, replace with the JWT subject once auth lands.
@@ -34,6 +37,7 @@ const devUser = "dev"
 type session struct {
 	user     string
 	deadline time.Time
+	misses   int // consecutive reconciles the daemon did not list it
 }
 
 type Server struct {
@@ -51,6 +55,7 @@ func New(daemon pb.SandboxServiceClient) *Server {
 
 func (s *Server) Handler(index []byte) http.Handler {
 	r := gin.Default()
+	r.Use(loopbackHost)
 	r.GET("/", func(c *gin.Context) { c.Data(http.StatusOK, "text/html; charset=utf-8", index) })
 	v1 := r.Group("/api/v1")
 	v1.POST("/labs/:id/sessions", s.create)
@@ -62,6 +67,19 @@ func (s *Server) Handler(index []byte) http.Handler {
 
 func errJSON(c *gin.Context, code int, msg string) {
 	c.AbortWithStatusJSON(code, gin.H{"error": msg})
+}
+
+// loopbackHost rejects any Host but loopback: with DNS rebinding a page on
+// evil.example resolves to 127.0.0.1, and its Origin then matches its Host.
+// shortcut: only for the loopback dev api, drop it once auth and a real host config land.
+func loopbackHost(c *gin.Context) {
+	h, _, err := net.SplitHostPort(c.Request.Host)
+	if err != nil {
+		h = strings.Trim(c.Request.Host, "[]")
+	}
+	if h != "localhost" && h != "127.0.0.1" && h != "::1" {
+		errJSON(c, http.StatusForbidden, "bad host")
+	}
 }
 
 // owned reports whether id is a live session of user.
@@ -77,6 +95,7 @@ func (s *Server) create(c *gin.Context) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id, sess := range s.sessions {
+		// shortcut: a shell that exited with no browser attached keeps its sandbox and is handed out dead until the deadline, skip it here once the daemon's List reports exited sessions.
 		if sess.user == devUser && time.Now().Before(sess.deadline) {
 			c.JSON(http.StatusOK, gin.H{"id": id})
 			return
@@ -84,8 +103,11 @@ func (s *Server) create(c *gin.Context) {
 	}
 	id := randHex(16)
 	deadline := time.Now().Add(sessionTTL)
-	// the sandbox outlives the request: if the client hangs up mid-start, api must still record it
-	_, err := s.daemon.Create(context.WithoutCancel(c.Request.Context()), &pb.CreateRequest{
+	// the sandbox outlives the request: if the client hangs up mid-start, api must still record it.
+	// The timeout bounds how long a stuck daemon holds mu; a sandbox started anyway is an orphan for reconcile.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), createTimeout)
+	defer cancel()
+	_, err := s.daemon.Create(ctx, &pb.CreateRequest{
 		SessionId: id,
 		Image:     "alpine",
 		Limits:    &pb.Limits{MemoryMb: 256, CpuMillis: 1000, Pids: 256},
@@ -136,8 +158,29 @@ func (s *Server) drop(id string) {
 
 func (s *Server) forget(ctx context.Context, id string) error {
 	s.drop(id)
-	_, err := s.daemon.Destroy(context.WithoutCancel(ctx), &pb.DestroyRequest{SessionId: id})
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), destroyTimeout)
+	defer cancel()
+	_, err := s.daemon.Destroy(ctx, &pb.DestroyRequest{SessionId: id})
 	return err
+}
+
+// Adopt registers every sandbox the daemon runs as a dev user session, so the
+// first reconcile after an api restart does not destroy them.
+// shortcut: no sessions table yet, load it here instead once the DB lands.
+func (s *Server) Adopt(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	resp, err := s.daemon.List(ctx, &pb.ListRequest{})
+	if err != nil {
+		return err
+	}
+	deadline := time.Now().Add(sessionTTL) // the daemon enforces the real one
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, id := range resp.SessionIds {
+		s.sessions[id] = session{user: devUser, deadline: deadline}
+	}
+	return nil
 }
 
 // Reconcile syncs the sessions with the daemon now and every 30 s until ctx ends.
@@ -156,8 +199,9 @@ func (s *Server) Reconcile(ctx context.Context) {
 	}
 }
 
-// reconcile drops sessions the daemon lost or that expired, and destroys
-// sandboxes api does not know, e.g. after an api restart.
+// reconcile drops sessions that expired or the daemon missed twice in a row
+// (one miss is tolerated, so a blip does not get a live sandbox destroyed as an
+// orphan next pass), and destroys sandboxes api does not know.
 func (s *Server) reconcile(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
@@ -174,8 +218,15 @@ func (s *Server) reconcile(ctx context.Context) error {
 	}
 	now := time.Now()
 	for id, sess := range s.sessions {
-		if !live[id] || now.After(sess.deadline) {
+		if live[id] {
+			sess.misses = 0
+		} else {
+			sess.misses++
+		}
+		if sess.misses >= 2 || now.After(sess.deadline) {
 			delete(s.sessions, id)
+		} else {
+			s.sessions[id] = sess
 		}
 	}
 	var orphans []string

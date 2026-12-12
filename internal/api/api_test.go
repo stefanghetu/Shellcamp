@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -245,15 +246,67 @@ func TestReconcile(t *testing.T) {
 		"expired": {user: devUser, deadline: time.Now().Add(-time.Second)},
 		"lost":    {user: devUser, deadline: later},
 	}
-	if err := s.reconcile(t.Context()); err != nil {
-		t.Fatal(err)
+	pass := func(list []string, want ...string) {
+		t.Helper()
+		f.list = list
+		if err := s.reconcile(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		got := slices.Sorted(maps.Keys(s.sessions))
+		if !slices.Equal(got, want) {
+			t.Fatalf("list %v: sessions = %v, want %v", list, got, want)
+		}
 	}
-	if len(s.sessions) != 1 || s.sessions["both"].user != devUser {
-		t.Fatalf("sessions = %v, want only both", s.sessions)
-	}
+	pass([]string{"both", "expired", "orphan"}, "both", "lost") // lost missed once: kept
 	slices.Sort(f.destroyed)
 	if !slices.Equal(f.destroyed, []string{"expired", "orphan"}) {
 		t.Fatalf("destroyed = %v, want expired and orphan", f.destroyed)
+	}
+	pass([]string{"both", "lost"}, "both", "lost") // back: misses reset, not an orphan
+	pass([]string{"both"}, "both", "lost")
+	pass([]string{"both"}, "both") // second miss in a row
+	if len(f.destroyed) != 2 {
+		t.Fatalf("destroyed = %v, want only expired and orphan", f.destroyed)
+	}
+}
+
+func TestAdopt(t *testing.T) {
+	f := &fakeDaemon{list: []string{"a", "b"}}
+	s, _ := serve(t, f)
+	if err := s.Adopt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if !s.owned("a", devUser) || !s.owned("b", devUser) {
+		t.Fatalf("sessions = %v, want a and b owned by %s", s.sessions, devUser)
+	}
+	if err := s.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.destroyed) != 0 || len(s.sessions) != 2 {
+		t.Fatalf("after reconcile: destroyed %v, sessions %v", f.destroyed, s.sessions)
+	}
+}
+
+func TestLoopbackHost(t *testing.T) {
+	_, srv := serve(t, &fakeDaemon{})
+	for host, want := range map[string]int{
+		"localhost:8080":   http.StatusNotFound, // past the check, unknown session
+		"127.0.0.1":        http.StatusNotFound,
+		"[::1]:8080":       http.StatusNotFound,
+		"evil.example":     http.StatusForbidden,
+		"evil.example:80":  http.StatusForbidden,
+		"localhost.evil.x": http.StatusForbidden,
+	} {
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/sessions/x/ticket", nil)
+		req.Host = host
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Errorf("Host %s: %s, want %d", host, resp.Status, want)
+		}
 	}
 }
 
