@@ -1,7 +1,9 @@
 package main
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -15,9 +17,8 @@ import (
 	pb "github.com/ursus161/shellcamp/proto/shellcamp"
 )
 
-// bench measures start, check and teardown latency against a running daemon.
-// It goes through the public API only, so it works with any driver.
-func bench(ctx context.Context, c pb.SandboxServiceClient, n, cycles, nChecks int, image string) error {
+// bench measures start, check and teardown latency through the public API, so it works with any driver.
+func bench(ctx context.Context, c pb.SandboxServiceClient, n, cycles int) error {
 	prefix := fmt.Sprintf("bench-%d-", os.Getpid())
 	var mu sync.Mutex
 	var created, prompt []time.Duration
@@ -27,75 +28,54 @@ func bench(ctx context.Context, c pb.SandboxServiceClient, n, cycles, nChecks in
 	t0 := time.Now()
 	for i := range n {
 		wg.Go(func() {
-			cr, pr, err := start(ctx, c, fmt.Sprint(prefix, i), image)
+			id := fmt.Sprint(prefix, i)
+			cr, pr, err := start(ctx, c, id)
 			mu.Lock()
 			defer mu.Unlock()
 			if err != nil {
 				errs = append(errs, err)
 				return
 			}
-			created, prompt = append(created, cr), append(prompt, pr)
-			live = append(live, fmt.Sprint(prefix, i))
+			created, prompt, live = append(created, cr), append(prompt, pr), append(live, id)
 		})
 	}
 	wg.Wait()
-	fmt.Printf("%d concurrent starts in %v; the daemon runs at most -max-starting driver starts at once\n",
-		n, time.Since(t0).Round(time.Millisecond))
+	fmt.Printf("%d concurrent starts in %v\n", n, time.Since(t0).Round(time.Millisecond))
 	fmt.Printf("%-22s %5s %9s %9s %9s %9s %6s\n", "", "n", "p50", "p95", "p99", "max", "errors")
 	row("create RPC", created, 0)
 	row("create-to-prompt", prompt, len(errs))
-
-	if nChecks > 0 && len(live) > 0 {
-		var lat []time.Duration
-		failed := 0
-		req := &pb.CheckRequest{Checks: []*pb.Check{{Kind: &pb.Check_FileExists{FileExists: &pb.FileExists{Path: "/etc/passwd"}}}}}
-		for i := range nChecks {
-			req.SessionId = live[i%len(live)] // all sessions stay up, as on a busy host
-			t := time.Now()
-			res, err := c.Check(ctx, req)
-			if err != nil || !res.Results[0].Passed {
-				failed++
-				continue
-			}
-			lat = append(lat, time.Since(t))
-		}
-		row("check file_exists", lat, failed)
-	}
-
-	var destroyed []time.Duration
-	failed := 0
-	for i := range n {
-		t := time.Now()
-		if _, err := c.Destroy(ctx, &pb.DestroyRequest{SessionId: fmt.Sprint(prefix, i)}); err != nil {
-			failed++
-			continue
-		}
-		destroyed = append(destroyed, time.Since(t))
-	}
-	row("destroy", destroyed, failed)
 	for _, err := range errs[:min(len(errs), 3)] {
 		fmt.Println("  start error:", err)
 	}
 
+	if len(live) > 0 {
+		req := &pb.CheckRequest{Checks: []*pb.Check{{Kind: &pb.Check_FileExists{FileExists: &pb.FileExists{Path: "/etc/passwd"}}}}}
+		timed("check file_exists", 200, func(i int) error {
+			req.SessionId = live[i%len(live)] // all sessions stay up, as on a busy host
+			res, err := c.Check(ctx, req)
+			if err == nil && !res.Results[0].Passed {
+				err = errors.New("check failed")
+			}
+			return err
+		})
+	}
+	timed("destroy", n, func(i int) error {
+		_, err := c.Destroy(ctx, &pb.DestroyRequest{SessionId: fmt.Sprint(prefix, i)})
+		return err
+	})
+
 	if cycles > 0 {
-		var toPrompt, total []time.Duration
-		failed := 0
-		for i := range cycles {
+		var toPrompt []time.Duration
+		timed("cycle total", cycles, func(i int) error {
 			id := fmt.Sprint(prefix, "c", i)
-			t := time.Now()
-			_, pr, err := start(ctx, c, id, image)
-			if _, derr := c.Destroy(ctx, &pb.DestroyRequest{SessionId: id}); err == nil {
-				err = derr
+			_, pr, err := start(ctx, c, id)
+			_, derr := c.Destroy(ctx, &pb.DestroyRequest{SessionId: id})
+			if err = cmp.Or(err, derr); err == nil {
+				toPrompt = append(toPrompt, pr)
 			}
-			if err != nil {
-				failed++
-				continue
-			}
-			toPrompt, total = append(toPrompt, pr), append(total, time.Since(t))
-		}
-		fmt.Printf("%d sequential create/attach/destroy cycles\n", cycles)
+			return err
+		})
 		row("cycle create-to-prompt", toPrompt, 0)
-		row("cycle total", total, failed)
 	}
 
 	ls, err := c.List(ctx, &pb.ListRequest{})
@@ -104,18 +84,16 @@ func bench(ctx context.Context, c pb.SandboxServiceClient, n, cycles, nChecks in
 	}
 	left := slices.DeleteFunc(ls.SessionIds, func(id string) bool { return !strings.HasPrefix(id, prefix) })
 	fmt.Printf("sessions left by this run: %d %v\n", len(left), left)
-	fmt.Println("host side (native): findmnt -l | grep -c shellcamp; ls /sys/fs/cgroup/shellcamp-sandboxes; pgrep -c shellcamp-init")
-	fmt.Println("host side (docker): docker ps -aq --filter label=shellcamp.session | wc -l")
 	return nil
 }
 
 // start creates a session and returns how long Create took and how long until
 // the first output byte (the prompt), both measured from the Create call.
-func start(ctx context.Context, c pb.SandboxServiceClient, id, image string) (created, prompt time.Duration, err error) {
+func start(ctx context.Context, c pb.SandboxServiceClient, id string) (created, prompt time.Duration, err error) {
 	t := time.Now()
 	_, err = c.Create(ctx, &pb.CreateRequest{
 		SessionId: id,
-		Image:     image,
+		Image:     "alpine",
 		Limits:    &pb.Limits{MemoryMb: 64, CpuMillis: 250, Pids: 64},
 		Deadline:  timestamppb.New(time.Now().Add(10 * time.Minute)), // the daemon reaps it if bench dies
 	})
@@ -145,6 +123,21 @@ func start(ctx context.Context, c pb.SandboxServiceClient, id, image string) (cr
 			return 0, 0, fmt.Errorf("%s ended before a prompt: %v", id, end.Reason)
 		}
 	}
+}
+
+// timed runs f k times, one after another, and prints the latency row of the runs that succeeded.
+func timed(name string, k int, f func(i int) error) {
+	var d []time.Duration
+	failed := 0
+	for i := range k {
+		t := time.Now()
+		if err := f(i); err != nil {
+			failed++
+			continue
+		}
+		d = append(d, time.Since(t))
+	}
+	row(name, d, failed)
 }
 
 func row(name string, d []time.Duration, errs int) {

@@ -32,7 +32,7 @@ const usage = `usage: sandboxctl [-socket path] <command>
   stats <id>
   ls
   rm <id>
-  bench [-n 30] [-cycles 0] [-checks 100] [-image alpine]`
+  bench [-n 30] [-cycles 0]`
 
 const detachKey = 0x1d // Ctrl-]
 
@@ -76,10 +76,8 @@ func run(c pb.SandboxServiceClient, cmd string, args []string) error {
 	if cmd == "bench" {
 		n := fs.Int("n", 30, "concurrent starts")
 		cycles := fs.Int("cycles", 0, "sequential create/attach/destroy cycles")
-		nChecks := fs.Int("checks", 100, "file_exists checks")
-		image := fs.String("image", "alpine", "image")
 		fs.Parse(args)
-		return bench(ctx, c, *n, *cycles, *nChecks, *image)
+		return bench(ctx, c, *n, *cycles)
 	}
 	image := fs.String("image", "alpine", "create: image")
 	mem := fs.Uint("mem", 256, "create: memory in MB")
