@@ -4,6 +4,7 @@ package api
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"log"
 	"net"
@@ -23,34 +24,31 @@ import (
 	pb "github.com/ursus161/shellcamp/proto/shellcamp"
 )
 
-const (
-	sessionTTL     = 2 * time.Hour
-	retryAfter     = "30" // seconds, when the daemon is full
-	reconcileEvery = 30 * time.Second
-	createTimeout  = 90 * time.Second
-	destroyTimeout = 30 * time.Second
-)
-
-// shortcut: one fixed dev user, replace with the JWT subject once auth lands.
-const devUser = "dev"
+const sessionTTL = 2 * time.Hour
 
 type session struct {
-	user     string
 	deadline time.Time
 	misses   int // consecutive reconciles the daemon did not list it
 }
 
+// tickets authorize one WebSocket upgrade: browsers cannot set headers on it,
+// and a short one-time value in the URL is harmless if it lands in a log.
+type ticket struct {
+	session string
+	exp     time.Time
+}
+
 type Server struct {
 	daemon  pb.SandboxServiceClient
-	tickets *tickets
+	tickets sync.Map // value string -> ticket
 
-	// shortcut: in-memory sessions are lost on restart, replace with the DB table `sessions` once it lands.
-	mu       sync.Mutex // also serializes creates, so a user cannot get two sessions
+	// shortcut: one dev user owns every session and sessions are lost on restart, add the owner (JWT subject) and the DB table `sessions` once auth and the DB land.
+	mu       sync.Mutex // also serializes creates, so the user cannot get two sessions
 	sessions map[string]session
 }
 
 func New(daemon pb.SandboxServiceClient) *Server {
-	return &Server{daemon: daemon, tickets: newTickets(), sessions: map[string]session{}}
+	return &Server{daemon: daemon, sessions: map[string]session{}}
 }
 
 func (s *Server) Handler(index []byte) http.Handler {
@@ -82,12 +80,11 @@ func loopbackHost(c *gin.Context) {
 	}
 }
 
-// owned reports whether id is a live session of user.
-func (s *Server) owned(id, user string) bool {
+func (s *Server) owned(id string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	sess, ok := s.sessions[id]
-	return ok && sess.user == user && time.Now().Before(sess.deadline)
+	return ok && time.Now().Before(sess.deadline)
 }
 
 // shortcut: the lab id is ignored and every lab runs alpine, read image and limits from the labs table once it is wired.
@@ -97,16 +94,16 @@ func (s *Server) create(c *gin.Context) {
 	defer s.mu.Unlock()
 	for id, sess := range s.sessions {
 		// shortcut: a shell that exited with no browser attached keeps its sandbox and is handed out dead until the deadline, skip it here once the daemon's List reports exited sessions.
-		if sess.user == devUser && time.Now().Before(sess.deadline) {
+		if time.Now().Before(sess.deadline) {
 			c.JSON(http.StatusOK, gin.H{"id": id})
 			return
 		}
 	}
-	id := randHex(16)
+	id := strings.ToLower(rand.Text()) // the daemon wants ^[a-z0-9-]+$
 	deadline := time.Now().Add(sessionTTL)
 	// the sandbox outlives the request: if the client hangs up mid-start, api must still record it.
 	// The timeout bounds how long a stuck daemon holds mu; a sandbox started anyway is an orphan for reconcile.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), createTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(c.Request.Context()), 90*time.Second)
 	defer cancel()
 	_, err := s.daemon.Create(ctx, &pb.CreateRequest{
 		SessionId: id,
@@ -115,7 +112,7 @@ func (s *Server) create(c *gin.Context) {
 		Deadline:  timestamppb.New(deadline),
 	})
 	if status.Code(err) == codes.ResourceExhausted {
-		c.Header("Retry-After", retryAfter)
+		c.Header("Retry-After", "30")
 		errJSON(c, http.StatusServiceUnavailable, "no free sandboxes, try again later")
 		return
 	}
@@ -124,22 +121,31 @@ func (s *Server) create(c *gin.Context) {
 		errJSON(c, http.StatusBadGateway, "could not start the sandbox")
 		return
 	}
-	s.sessions[id] = session{user: devUser, deadline: deadline}
+	s.sessions[id] = session{deadline: deadline}
 	c.JSON(http.StatusCreated, gin.H{"id": id})
 }
 
 func (s *Server) ticket(c *gin.Context) {
 	id := c.Param("id")
-	if !s.owned(id, devUser) {
+	if !s.owned(id) {
 		errJSON(c, http.StatusNotFound, "unknown session")
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"ticket": s.tickets.issue(id)})
+	now := time.Now()
+	s.tickets.Range(func(k, v any) bool { // unused tickets would pile up otherwise
+		if now.After(v.(ticket).exp) {
+			s.tickets.Delete(k)
+		}
+		return true
+	})
+	k := rand.Text()
+	s.tickets.Store(k, ticket{session: id, exp: now.Add(30 * time.Second)})
+	c.JSON(http.StatusOK, gin.H{"ticket": k})
 }
 
 func (s *Server) destroy(c *gin.Context) {
 	id := c.Param("id")
-	if !s.owned(id, devUser) {
+	if !s.owned(id) {
 		errJSON(c, http.StatusNotFound, "unknown session")
 		return
 	}
@@ -159,51 +165,18 @@ func (s *Server) drop(id string) {
 
 func (s *Server) forget(ctx context.Context, id string) error {
 	s.drop(id)
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), destroyTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
 	defer cancel()
 	_, err := s.daemon.Destroy(ctx, &pb.DestroyRequest{SessionId: id})
 	return err
 }
 
-// Adopt registers every sandbox the daemon runs as a dev user session, so the
-// first reconcile after an api restart does not destroy them.
-// shortcut: no sessions table yet, load it here instead once the DB lands.
-func (s *Server) Adopt(ctx context.Context) error {
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	resp, err := s.daemon.List(ctx, &pb.ListRequest{})
-	if err != nil {
-		return err
-	}
-	deadline := time.Now().Add(sessionTTL) // the daemon enforces the real one
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	for _, id := range resp.SessionIds {
-		s.sessions[id] = session{user: devUser, deadline: deadline}
-	}
-	return nil
-}
-
-// Reconcile syncs the sessions with the daemon now and every 30 s until ctx ends.
-func (s *Server) Reconcile(ctx context.Context) {
-	t := time.NewTicker(reconcileEvery)
-	defer t.Stop()
-	for {
-		if err := s.reconcile(ctx); err != nil {
-			log.Printf("reconcile: %v", err)
-		}
-		select {
-		case <-ctx.Done():
-			return
-		case <-t.C:
-		}
-	}
-}
-
-// reconcile drops sessions that expired or the daemon missed twice in a row
-// (one miss is tolerated, so a blip does not get a live sandbox destroyed as an
-// orphan next pass), and destroys sandboxes api does not know.
-func (s *Server) reconcile(ctx context.Context) error {
+// Reconcile syncs the sessions with the daemon once. It drops sessions that
+// expired or the daemon missed twice in a row (one miss is tolerated, so a
+// blip does not get a live sandbox destroyed as an orphan next pass). Sandboxes
+// api does not know are destroyed, or with adopt registered: run it with adopt
+// at start, so the first pass after an api restart does not destroy them all.
+func (s *Server) Reconcile(ctx context.Context, adopt bool) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	// under mu, so a create cannot land between List and the compare
@@ -219,10 +192,9 @@ func (s *Server) reconcile(ctx context.Context) error {
 	}
 	now := time.Now()
 	for id, sess := range s.sessions {
+		sess.misses++
 		if live[id] {
 			sess.misses = 0
-		} else {
-			sess.misses++
 		}
 		if sess.misses >= 2 || now.After(sess.deadline) {
 			delete(s.sessions, id)
@@ -232,7 +204,9 @@ func (s *Server) reconcile(ctx context.Context) error {
 	}
 	var orphans []string
 	for id := range live {
-		if _, ok := s.sessions[id]; !ok {
+		if _, ok := s.sessions[id]; !ok && adopt {
+			s.sessions[id] = session{deadline: now.Add(sessionTTL)} // the daemon enforces the real one
+		} else if !ok {
 			orphans = append(orphans, id)
 		}
 	}
@@ -245,28 +219,12 @@ func (s *Server) reconcile(ctx context.Context) error {
 	return nil
 }
 
-func dim(c *gin.Context, key string) uint32 {
-	n, _ := strconv.ParseUint(c.Query(key), 10, 16)
-	return uint32(n)
-}
-
-// stats forwards the daemon's usage samples as text frames until ctx ends.
-// Any error, e.g. a driver without stats, just stops them: the terminal goes on.
-func (s *Server) stats(ctx context.Context, ws *websocket.Conn, id string) {
-	st, err := s.daemon.Stats(ctx, &pb.StatsRequest{SessionId: id})
-	for err == nil {
-		var m *pb.StatsResponse
-		if m, err = st.Recv(); err == nil {
-			err = wsjson.Write(ctx, ws, gin.H{"type": "stats", "cpu_usec": m.CpuUsageUsec, "memory_bytes": m.MemoryBytes, "pids": m.Pids})
-		}
-	}
-}
-
 // terminal proxies a WebSocket to the daemon's Attach: binary frames carry
 // terminal bytes both ways, text frames carry JSON control messages and stats.
 func (s *Server) terminal(c *gin.Context) {
 	id := c.Param("id")
-	if !s.tickets.take(c.Query("ticket"), id) {
+	v, _ := s.tickets.LoadAndDelete(c.Query("ticket"))
+	if t, _ := v.(ticket); t.session != id || time.Now().After(t.exp) {
 		errJSON(c, http.StatusUnauthorized, "bad or expired ticket")
 		return
 	}
@@ -279,10 +237,12 @@ func (s *Server) terminal(c *gin.Context) {
 	ctx, cancel := context.WithCancel(c.Request.Context())
 	defer cancel()
 
+	cols, _ := strconv.ParseUint(c.Query("cols"), 10, 16)
+	rows, _ := strconv.ParseUint(c.Query("rows"), 10, 16)
 	st, err := s.daemon.Attach(ctx)
 	if err == nil {
 		err = st.Send(&pb.AttachRequest{Msg: &pb.AttachRequest_Start{Start: &pb.AttachStart{
-			SessionId: id, Mode: pb.AttachMode_ATTACH_MODE_RW, Cols: dim(c, "cols"), Rows: dim(c, "rows"),
+			SessionId: id, Mode: pb.AttachMode_ATTACH_MODE_RW, Cols: uint32(cols), Rows: uint32(rows),
 		}}})
 	}
 	if err != nil {
@@ -290,7 +250,16 @@ func (s *Server) terminal(c *gin.Context) {
 		return
 	}
 
-	go s.stats(ctx, ws, id)
+	// usage samples as text frames; any error, e.g. a driver without stats, just stops them
+	go func() {
+		stats, err := s.daemon.Stats(ctx, &pb.StatsRequest{SessionId: id})
+		for err == nil {
+			var m *pb.StatsResponse
+			if m, err = stats.Recv(); err == nil {
+				err = wsjson.Write(ctx, ws, gin.H{"type": "stats", "cpu_usec": m.CpuUsageUsec, "memory_bytes": m.MemoryBytes, "pids": m.Pids})
+			}
+		}
+	}()
 	go func() {
 		defer cancel()
 		for {
@@ -298,16 +267,14 @@ func (s *Server) terminal(c *gin.Context) {
 			if err != nil {
 				return
 			}
+			var m struct {
+				Type       string
+				Cols, Rows uint16
+			}
 			if typ == websocket.MessageBinary {
 				err = st.Send(&pb.AttachRequest{Msg: &pb.AttachRequest_Data{Data: p}})
-			} else {
-				var m struct {
-					Type       string
-					Cols, Rows uint16
-				}
-				if json.Unmarshal(p, &m) == nil && m.Type == "resize" && m.Cols > 0 && m.Rows > 0 {
-					err = st.Send(&pb.AttachRequest{Msg: &pb.AttachRequest_Resize{Resize: &pb.Resize{Cols: uint32(m.Cols), Rows: uint32(m.Rows)}}})
-				}
+			} else if json.Unmarshal(p, &m) == nil && m.Type == "resize" && m.Cols > 0 && m.Rows > 0 {
+				err = st.Send(&pb.AttachRequest{Msg: &pb.AttachRequest_Resize{Resize: &pb.Resize{Cols: uint32(m.Cols), Rows: uint32(m.Rows)}}})
 			}
 			if err != nil {
 				return
