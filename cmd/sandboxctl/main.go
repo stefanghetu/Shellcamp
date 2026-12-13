@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/signal"
 	"strings"
@@ -31,7 +32,8 @@ const usage = `usage: sandboxctl [-socket path] <command>
   check <id> '<json>'   e.g. '{"checks":[{"portListening":{"port":80}}]}'
   stats <id>
   ls
-  rm <id>`
+  rm <id>
+  bench [-n 30] [-cycles 0]`
 
 const detachKey = 0x1d // Ctrl-]
 
@@ -39,23 +41,20 @@ func main() {
 	socket := flag.String("socket", "/run/shellcamp/shellcampd.sock", "shellcampd unix socket")
 	flag.Usage = func() { fmt.Fprintln(os.Stderr, usage) }
 	flag.Parse()
+	log.SetFlags(0)
+	log.SetPrefix("sandboxctl: ")
 	if flag.NArg() == 0 {
 		flag.Usage()
 		os.Exit(2)
 	}
 	conn, err := grpc.NewClient("unix:"+*socket, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
-		fatal(err)
+		log.Fatal(err)
 	}
 	defer conn.Close()
 	if err := run(pb.NewSandboxServiceClient(conn), flag.Arg(0), flag.Args()[1:]); err != nil {
-		fatal(err)
+		log.Fatal(err)
 	}
-}
-
-func fatal(err error) {
-	fmt.Fprintln(os.Stderr, "sandboxctl:", err)
-	os.Exit(1)
 }
 
 // show prints a response, or passes the error on.
@@ -71,6 +70,12 @@ func run(c pb.SandboxServiceClient, cmd string, args []string) error {
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	if cmd == "ls" {
 		return show(c.List(ctx, &pb.ListRequest{}))
+	}
+	if cmd == "bench" {
+		n := fs.Int("n", 30, "concurrent starts")
+		cycles := fs.Int("cycles", 0, "sequential create/attach/destroy cycles")
+		fs.Parse(args)
+		return bench(ctx, c, *n, *cycles)
 	}
 	image := fs.String("image", "alpine", "create: image")
 	mem := fs.Uint("mem", 256, "create: memory in MB")
@@ -121,7 +126,6 @@ func run(c pb.SandboxServiceClient, cmd string, args []string) error {
 		}
 		return err
 	}
-	// the image subcommand belongs to a separate change
 	return errors.New("unknown command " + cmd + "\n" + usage)
 }
 

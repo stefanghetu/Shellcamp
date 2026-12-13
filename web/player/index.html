@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Shellcamp</title>
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css">
+<script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js"></script>
+<style>
+  html, body { height: 100%; margin: 0; background: #000; color: #ddd; font: 14px sans-serif; }
+  body { display: flex; flex-direction: column; }
+  header { padding: 8px; display: flex; gap: 12px; align-items: center; }
+  #term { flex: 1; min-height: 0; }
+  #stats { margin-left: auto; color: #888; font-variant-numeric: tabular-nums; }
+</style>
+</head>
+<body>
+<header><button id="start">Start</button><span id="status" role="status"></span><span id="stats"></span></header>
+<div id="term"></div>
+<script>
+const term = new Terminal();
+const fit = new FitAddon.FitAddon();
+term.loadAddon(fit);
+term.open(document.getElementById('term'));
+fit.fit();
+addEventListener('resize', () => fit.fit());
+
+const startBtn = document.getElementById('start');
+const say = s => document.getElementById('status').textContent = s;
+const enc = new TextEncoder();
+const showStats = s => document.getElementById('stats').textContent = s;
+let sid, ws, ended, retry, prev;
+const send = m => ws?.readyState === WebSocket.OPEN && ws.send(m);
+term.onData(d => send(enc.encode(d)));
+term.onResize(({cols, rows}) => send(JSON.stringify({type: 'resize', cols, rows})));
+
+startBtn.onclick = async () => {
+  startBtn.disabled = true;
+  say('starting...');
+  try {
+    const r = await fetch('/api/v1/labs/demo/sessions', {method: 'POST'});
+    if (!r.ok) throw new Error((await r.json()).error);
+    sid = (await r.json()).id;
+  } catch (e) {
+    return finish('start failed: ' + e.message);
+  }
+  ended = false;
+  retry = 0;
+  connect();
+};
+
+function finish(msg) {
+  ended = true;
+  say(msg);
+  showStats('');
+  startBtn.disabled = false;
+  term.blur();
+}
+
+// every attempt needs a fresh ticket; the daemon replays the scrollback on attach
+async function connect() {
+  let ticket;
+  try {
+    const r = await fetch(`/api/v1/sessions/${sid}/ticket`, {method: 'POST'});
+    if (r.status === 404) return finish('session is gone');
+    if (!r.ok) throw new Error(r.status);
+    ticket = (await r.json()).ticket;
+  } catch {
+    return reconnect();
+  }
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}/api/v1/sessions/${sid}/terminal?ticket=${ticket}&cols=${term.cols}&rows=${term.rows}`);
+  ws.binaryType = 'arraybuffer';
+  // reset on the first message, not on open: with the daemon down api accepts the socket and closes it at once
+  let fresh = true;
+  ws.onopen = () => { term.focus(); say('connected'); };
+  ws.onmessage = e => {
+    if (fresh) { fresh = false; retry = 0; prev = null; term.reset(); }
+    if (typeof e.data !== 'string') return term.write(new Uint8Array(e.data));
+    const m = JSON.parse(e.data);
+    if (m.type === 'stats') {
+      const now = performance.now();
+      // CPU% from the usage delta over wall time: usec / (ms * 1000) * 100
+      const cpu = prev ? `${((m.cpu_usec - prev.cpu) / ((now - prev.t) * 10)).toFixed(0)}%` : '...';
+      prev = {cpu: m.cpu_usec, t: now};
+      return showStats(`CPU ${cpu} · mem ${(m.memory_bytes / 2 ** 20).toFixed(1)} MB · pids ${m.pids}`);
+    }
+    if (m.type === 'end') finish(m.reason === 'exit' ? `shell exited with code ${m.exit_code}` : `session ended: ${m.reason}`);
+  };
+  ws.onclose = () => { if (!ended) reconnect(); };
+}
+
+function reconnect() {
+  const ms = Math.min(500 * 2 ** retry++, 15000);
+  say(`connection lost, retrying in ${ms / 1000}s`);
+  setTimeout(connect, ms);
+}
+</script>
+</body>
+</html>

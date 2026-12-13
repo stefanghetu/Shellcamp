@@ -18,8 +18,8 @@ import (
 
 // start creates a sandbox for the test and removes it after. Skips without docker.
 // The tests need the alpine image.
-func start(t *testing.T, profile sandbox.Profile, memMB uint32) (*Driver, context.Context, string) {
-	d, err := New()
+func start(t *testing.T, profile sandbox.Profile, memMB uint32, network string) (*Driver, context.Context, string) {
+	d, err := New(network)
 	if err != nil {
 		t.Skip("docker client:", err)
 	}
@@ -28,7 +28,7 @@ func start(t *testing.T, profile sandbox.Profile, memMB uint32) (*Driver, contex
 	if _, err := d.c.Ping(ctx, client.PingOptions{}); err != nil {
 		t.Skip("docker not running:", err)
 	}
-	id := "test-" + strings.ToLower(t.Name())
+	id := "test-" + strings.ReplaceAll(strings.ToLower(t.Name()), "/", "-")
 	d.Destroy(ctx, id)
 	spec := sandbox.Spec{ID: id, Image: "alpine", Profile: profile, Limits: sandbox.Limits{MemoryMB: memMB, CPUMillis: 500, Pids: 64}}
 	if err := d.Create(ctx, spec); err != nil {
@@ -40,7 +40,7 @@ func start(t *testing.T, profile sandbox.Profile, memMB uint32) (*Driver, contex
 
 // TestDriver walks every Driver method once.
 func TestDriver(t *testing.T) {
-	d, ctx, id := start(t, sandbox.ProfileDefault, 128)
+	d, ctx, id := start(t, sandbox.ProfileDefault, 128, "none")
 
 	if err := d.Create(ctx, sandbox.Spec{ID: id, Image: "alpine", Limits: sandbox.Limits{MemoryMB: 128, CPUMillis: 500, Pids: 64}}); err != nil {
 		t.Fatal("repeated Create:", err)
@@ -108,7 +108,7 @@ func TestDriver(t *testing.T) {
 
 // TestDriverEdges covers a script with large output and how OOM is reported.
 func TestDriverEdges(t *testing.T) {
-	d, ctx, id := start(t, sandbox.ProfileDefault, 64)
+	d, ctx, id := start(t, sandbox.ProfileDefault, 64, "none")
 
 	// output past maxOutput must not change the exit code
 	if code, _, err := d.RunScript(ctx, id, "head -c 200000 /dev/zero | tr '\\0' a; exit 0"); err != nil || code != 0 {
@@ -119,8 +119,19 @@ func TestDriverEdges(t *testing.T) {
 	tctx, tcancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	d.RunScript(tctx, id, "while :; do :; done")
 	tcancel()
-	if !eventually(func() bool { return !running(t, d, ctx, id, "/bin/sh -c while") }) {
-		t.Error("script still running 3 s after its timeout")
+	for i := 0; ; i++ { // docker and the kernel act a moment late
+		procs, err := d.Processes(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(procs, func(p sandbox.Process) bool { return strings.HasPrefix(p.Cmdline, "/bin/sh -c while") }) {
+			break
+		}
+		if i == 30 {
+			t.Error("script still running 3 s after its timeout")
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 
 	// the OOM killer takes the shell: reason must be OOM
@@ -148,7 +159,7 @@ func TestDriverEdges(t *testing.T) {
 
 // TestSyslab checks the profile adds SYS_PTRACE, never SYS_ADMIN, and turns seccomp off.
 func TestSyslab(t *testing.T) {
-	d, ctx, id := start(t, sandbox.ProfileSyslab, 64)
+	d, ctx, id := start(t, sandbox.ProfileSyslab, 64, "none")
 
 	_, out, err := d.RunScript(ctx, id, "grep -E 'CapEff|Seccomp:' /proc/self/status")
 	if err != nil {
@@ -160,27 +171,25 @@ func TestSyslab(t *testing.T) {
 			capEff, _ = strconv.ParseUint(f[1], 16, 64)
 		}
 	}
-	const sysPtrace, sysAdmin = 1 << 19, 1 << 21 // bits from linux/capability.h
-	if capEff&sysPtrace == 0 || capEff&sysAdmin != 0 || !strings.Contains(string(out), "Seccomp:\t0") {
+	const netAdmin, sysPtrace, sysAdmin = 1 << 12, 1 << 19, 1 << 21 // bits from linux/capability.h
+	if capEff&netAdmin == 0 || capEff&sysPtrace == 0 || capEff&sysAdmin != 0 || !strings.Contains(string(out), "Seccomp:\t0") {
 		t.Fatalf("syslab caps/seccomp wrong:\n%s", out)
 	}
+	// what a network lab does: its own links and routes
+	if code, out, err := d.RunScript(ctx, id, "ip link add v0 type veth peer name v1 && ip addr add 10.9.0.1/24 dev v0 && ip link set v0 up"); err != nil || code != 0 {
+		t.Fatalf("syslab network admin: %d %v %s", code, err, out)
+	}
 }
 
-// eventually polls cond for up to 3 s: docker and the kernel act a moment late.
-func eventually(cond func() bool) bool {
-	for range 30 {
-		if cond() {
-			return true
-		}
-		time.Sleep(100 * time.Millisecond)
+// TCP, not ping: hosted CI runners drop ICMP.
+func TestNetwork(t *testing.T) {
+	for network, want := range map[string]int{"none": 1, "bridge": 0} {
+		t.Run(network, func(t *testing.T) {
+			d, ctx, id := start(t, sandbox.ProfileDefault, 64, network)
+			code, out, err := d.RunScript(ctx, id, "nc -z -w 5 1.1.1.1 80")
+			if err != nil || (code == 0) != (want == 0) {
+				t.Fatalf("%s: code %d, %v, %s", network, code, err, out)
+			}
+		})
 	}
-	return false
-}
-
-func running(t *testing.T, d *Driver, ctx context.Context, id, cmd string) bool {
-	procs, err := d.Processes(ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return slices.ContainsFunc(procs, func(p sandbox.Process) bool { return strings.HasPrefix(p.Cmdline, cmd) })
 }
