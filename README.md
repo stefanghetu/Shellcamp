@@ -53,6 +53,8 @@ make test-native  # the native driver as root, in a privileged container (no sud
 make daemon  # build and run shellcampd on $XDG_RUNTIME_DIR/shellcamp/shellcampd.sock
 ```
 
+Sandboxes have no network by default. `bin/shellcampd -docker-network bridge` gives docker sandboxes internet through NAT (ping, apt, git); they can then also reach the host and the LAN, so keep it to dev machines.
+
 With the daemon running, drive it by hand:
 
 ```

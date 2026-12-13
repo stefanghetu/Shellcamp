@@ -28,14 +28,16 @@ func main() {
 	maxSessions := flag.Int("max-sessions", 50, "sessions allowed at once")
 	maxStarting := flag.Int("max-starting", 8, "sandbox starts allowed in flight at once")
 	images := flag.String("images", "/var/lib/shellcamp/images", "native: one unpacked rootfs per subdirectory")
+	// shortcut: one network for every sandbox, choose it per lab once labs carry it.
+	network := flag.String("docker-network", "none", `docker: "none" or "bridge" (internet through NAT; also reaches the host and LAN)`)
 	flag.Parse()
-	if err := run(*socket, *driver, *images, *maxSessions, *maxStarting); err != nil {
+	if err := run(*socket, *driver, *images, *network, *maxSessions, *maxStarting); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(socket, driver, images string, maxSessions, maxStarting int) error {
-	d, err := newDriver(driver, images)
+func run(socket, driver, images, network string, maxSessions, maxStarting int) error {
+	d, err := newDriver(driver, images, network)
 	if err != nil {
 		return err
 	}
@@ -80,10 +82,10 @@ func run(socket, driver, images string, maxSessions, maxStarting int) error {
 	return destroyAll() // sandboxes would outlive their deadline timers otherwise
 }
 
-func newDriver(driver, images string) (sandbox.Driver, error) {
+func newDriver(driver, images, network string) (sandbox.Driver, error) {
 	switch driver {
 	case "docker":
-		return docker.New()
+		return docker.New(network)
 	case "native":
 		exe, err := os.Executable()
 		if err != nil {
