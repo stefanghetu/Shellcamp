@@ -171,9 +171,13 @@ func TestSyslab(t *testing.T) {
 			capEff, _ = strconv.ParseUint(f[1], 16, 64)
 		}
 	}
-	const sysPtrace, sysAdmin = 1 << 19, 1 << 21 // bits from linux/capability.h
-	if capEff&sysPtrace == 0 || capEff&sysAdmin != 0 || !strings.Contains(string(out), "Seccomp:\t0") {
+	const netAdmin, sysPtrace, sysAdmin = 1 << 12, 1 << 19, 1 << 21 // bits from linux/capability.h
+	if capEff&netAdmin == 0 || capEff&sysPtrace == 0 || capEff&sysAdmin != 0 || !strings.Contains(string(out), "Seccomp:\t0") {
 		t.Fatalf("syslab caps/seccomp wrong:\n%s", out)
+	}
+	// what a network lab does: its own links and routes
+	if code, out, err := d.RunScript(ctx, id, "ip link add v0 type veth peer name v1 && ip addr add 10.9.0.1/24 dev v0 && ip link set v0 up"); err != nil || code != 0 {
+		t.Fatalf("syslab network admin: %d %v %s", code, err, out)
 	}
 }
 

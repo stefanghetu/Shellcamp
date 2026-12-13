@@ -374,7 +374,7 @@ func seccompFilter(syslab bool) ([]bpf.RawInstruction, error) {
 func harden(syslab bool) error {
 	keep := dockerCaps
 	if syslab {
-		keep = append(slices.Clone(dockerCaps), unix.CAP_SYS_PTRACE, unix.CAP_SYS_ADMIN)
+		keep = append(slices.Clone(dockerCaps), unix.CAP_SYS_PTRACE, unix.CAP_SYS_ADMIN, unix.CAP_NET_ADMIN)
 	}
 	for c := 0; ; c++ {
 		if slices.Contains(keep, c) {

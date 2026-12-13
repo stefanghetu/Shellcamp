@@ -55,7 +55,7 @@ func (d *Driver) Create(ctx context.Context, s sandbox.Spec) error {
 		},
 	}
 	if s.Profile == sandbox.ProfileSyslab {
-		hc.CapAdd = []string{"SYS_PTRACE"}
+		hc.CapAdd = []string{"SYS_PTRACE", "NET_ADMIN"}
 		hc.SecurityOpt = append(hc.SecurityOpt, "seccomp=unconfined")
 	}
 	// shortcut: TmpfsMB ignored, the writable layer is unbounded; fine for a dev fallback.
