@@ -30,9 +30,9 @@ const say = s => document.getElementById('status').textContent = s;
 const enc = new TextEncoder();
 const showStats = s => document.getElementById('stats').textContent = s;
 let sid, ws, ended, retry, prev;
-
-term.onData(d => ws?.readyState === WebSocket.OPEN && ws.send(enc.encode(d)));
-term.onResize(({cols, rows}) => ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify({type: 'resize', cols, rows})));
+const send = m => ws?.readyState === WebSocket.OPEN && ws.send(m);
+term.onData(d => send(enc.encode(d)));
+term.onResize(({cols, rows}) => send(JSON.stringify({type: 'resize', cols, rows})));
 
 startBtn.onclick = async () => {
   startBtn.disabled = true;
@@ -42,9 +42,7 @@ startBtn.onclick = async () => {
     if (!r.ok) throw new Error((await r.json()).error);
     sid = (await r.json()).id;
   } catch (e) {
-    say('start failed: ' + e.message);
-    startBtn.disabled = false;
-    return;
+    return finish('start failed: ' + e.message);
   }
   ended = false;
   retry = 0;
