@@ -26,10 +26,7 @@ jobs:
           docker export "$c" | sudo unshare --map-users=0:100000:65536 --map-groups=0:100000:65536 \
             --setuid 0 --setgid 0 tar -x -C /var/lib/shellcamp/images/alpine || true
           docker rm "$c"
-          test -x /var/lib/shellcamp/images/alpine/bin/busybox || {
-            echo "::error::alpine image has no bin/busybox: the unshare/tar extraction failed, see its errors above"
-            exit 1
-          }
+          test -x /var/lib/shellcamp/images/alpine/bin/busybox
       - run: go vet ./... && go test ./...
       - name: native driver as root
         run: |

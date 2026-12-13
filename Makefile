@@ -18,7 +18,6 @@ test:
 	go vet ./...
 	go test ./...
 
-# The native driver as root, in a privileged container; see the script.
 test-native:
 	scripts/test-native.sh
 
