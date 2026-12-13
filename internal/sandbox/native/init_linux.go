@@ -61,11 +61,10 @@ func Init() error {
 
 	var mu sync.Mutex // holds pty before exit for the same pid
 	shells := map[int]bool{}
-	sigs := make(chan os.Signal, 1)
-	signal.Notify(sigs, unix.SIGCHLD)
 	// Go exits on most signals, so root inside could end the sandbox with kill -ALRM 1.
-	// Caught into a channel nobody reads, not ignored: shells would inherit SIG_IGN.
-	signal.Notify(make(chan os.Signal, 1))
+	// Caught, not ignored: shells would inherit SIG_IGN. Any of them, SIGCHLD among them, reaps.
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs)
 	go func() {
 		for range sigs {
 			mu.Lock()
@@ -78,10 +77,8 @@ func Init() error {
 	oob := make([]byte, unix.CmsgSpace(4))
 	for {
 		// CLOEXEC: a script's source fd must not leak into what spawn forks
+		// no EINTR: Go installs its handlers with SA_RESTART
 		n, oobn, flags, _, err := unix.Recvmsg(ctlFD, buf, oob, unix.MSG_CMSG_CLOEXEC)
-		if err == unix.EINTR {
-			continue
-		}
 		if err != nil || n == 0 {
 			return err // the daemon is gone, the sandbox goes with it
 		}
@@ -287,9 +284,6 @@ func reap(shells map[int]bool) {
 	for {
 		var ws unix.WaitStatus
 		pid, err := unix.Wait4(-1, &ws, unix.WNOHANG, nil)
-		if err == unix.EINTR {
-			continue
-		}
 		if err != nil || pid <= 0 {
 			return
 		}
