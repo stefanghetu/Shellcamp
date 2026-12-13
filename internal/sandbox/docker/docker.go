@@ -55,6 +55,7 @@ func (d *Driver) Create(ctx context.Context, s sandbox.Spec) error {
 		},
 	}
 	if s.Profile == sandbox.ProfileSyslab {
+		// shortcut: unconfined seccomp leaves netfilter reachable with NET_ADMIN, unlike native; fine for the dev fallback.
 		hc.CapAdd = []string{"SYS_PTRACE", "NET_ADMIN"}
 		hc.SecurityOpt = append(hc.SecurityOpt, "seccomp=unconfined")
 	}

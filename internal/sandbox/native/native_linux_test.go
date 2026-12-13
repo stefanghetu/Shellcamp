@@ -654,14 +654,16 @@ func TestSeccompFilter(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		run := func(audit, nr, flags uint32) uint32 {
+		run := func(audit, nr uint32, args ...uint32) uint32 {
 			// seccomp_data; the VM loads big-endian where the kernel loads
 			// native order, so each word goes big-endian where a
 			// little-endian kernel keeps it
 			data := make([]byte, 64)
 			binary.BigEndian.PutUint32(data[0:], nr)
 			binary.BigEndian.PutUint32(data[4:], audit)
-			binary.BigEndian.PutUint32(data[16:], flags)
+			for i, a := range args {
+				binary.BigEndian.PutUint32(data[16+8*i:], a)
+			}
 			ret, err := vm.Run(data)
 			if err != nil {
 				t.Fatal(err)
@@ -675,6 +677,19 @@ func TestSeccompFilter(t *testing.T) {
 			}
 			if got := run(auditArch, c.nr, c.flags); got != want {
 				t.Errorf("syslab=%v nr %d(%#x) = %#x, want %#x", syslab, c.nr, c.flags, got, want)
+			}
+		}
+		for _, c := range []struct{ nr, a0, a1, a2, want uint32 }{
+			{unix.SYS_SOCKET, unix.AF_NETLINK, unix.SOCK_RAW, unix.NETLINK_NETFILTER, eperm},
+			{unix.SYS_SOCKET, unix.AF_NETLINK, unix.SOCK_RAW, unix.NETLINK_ROUTE, allow},  // ip link, ip route
+			{unix.SYS_SOCKET, unix.AF_INET, unix.SOCK_RAW, unix.NETLINK_NETFILTER, allow}, // ping's raw socket, protocol 12 is PUP
+			{unix.SYS_SETSOCKOPT, 3, unix.SOL_IP, iptSetReplace, eperm},
+			{unix.SYS_SETSOCKOPT, 3, unix.SOL_IPV6, iptAddCounters, eperm},
+			{unix.SYS_SETSOCKOPT, 3, unix.SOL_SOCKET, iptSetReplace, allow},
+			{unix.SYS_SETSOCKOPT, 3, unix.SOL_IP, unix.IP_TTL, allow},
+		} {
+			if got := run(auditArch, c.nr, c.a0, c.a1, c.a2); got != c.want {
+				t.Errorf("syslab=%v nr %d(%d, %d, %d) = %#x, want %#x", syslab, c.nr, c.a0, c.a1, c.a2, got, c.want)
 			}
 		}
 		if got := run(unix.AUDIT_ARCH_I386, unix.SYS_READ, 0); got != kill {

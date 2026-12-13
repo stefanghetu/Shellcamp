@@ -332,6 +332,9 @@ const cloneNS = unix.CLONE_NEWNS | unix.CLONE_NEWUTS | unix.CLONE_NEWIPC | unix.
 // seccompFilter builds the shells' filter: a foreign arch kills, denied
 // syscalls get EPERM, clone3 ENOSYS so libc falls back to clone, whose flags
 // a filter can read.
+// IPT_SO_SET_REPLACE and IPT_SO_SET_ADD_COUNTERS from linux/netfilter_ipv4/ip_tables.h, same values for ip6tables
+const iptSetReplace, iptAddCounters = 64, 65
+
 func seccompFilter(syslab bool) ([]bpf.RawInstruction, error) {
 	kill := bpf.RetConstant{Val: unix.SECCOMP_RET_KILL_PROCESS}
 	eperm := bpf.RetConstant{Val: unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM)}
@@ -355,6 +358,26 @@ func seccompFilter(syslab bool) ([]bpf.RawInstruction, error) {
 	for _, nr := range deny {
 		prog = append(prog, bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: nr, SkipTrue: 1}, eperm)
 	}
+	// no firewall labs: keep the netfilter code, where userns root has found kernel
+	// exploits (CVE-2024-1086), out of reach even with NET_ADMIN
+	prog = append(prog,
+		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: unix.SYS_SOCKET, SkipTrue: 6},
+		bpf.LoadAbsolute{Off: 16, Size: 4}, // args[0], domain
+		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: unix.AF_NETLINK, SkipTrue: 3},
+		bpf.LoadAbsolute{Off: 32, Size: 4}, // args[2], protocol: nf_tables, conntrack
+		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: unix.NETLINK_NETFILTER, SkipTrue: 1},
+		eperm,
+		bpf.RetConstant{Val: unix.SECCOMP_RET_ALLOW},
+		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: unix.SYS_SETSOCKOPT, SkipTrue: 8},
+		bpf.LoadAbsolute{Off: 24, Size: 4}, // args[1], level
+		bpf.JumpIf{Cond: bpf.JumpEqual, Val: unix.SOL_IP, SkipTrue: 1},
+		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: unix.SOL_IPV6, SkipTrue: 4},
+		bpf.LoadAbsolute{Off: 32, Size: 4}, // args[2], optname: legacy iptables tables
+		bpf.JumpIf{Cond: bpf.JumpLessThan, Val: iptSetReplace, SkipTrue: 2},
+		bpf.JumpIf{Cond: bpf.JumpGreaterThan, Val: iptAddCounters, SkipTrue: 1},
+		eperm,
+		bpf.RetConstant{Val: unix.SECCOMP_RET_ALLOW},
+	)
 	if !syslab {
 		prog = append(prog,
 			bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: unix.SYS_CLONE, SkipTrue: 3},

@@ -55,7 +55,7 @@ make daemon  # build and run shellcampd on $XDG_RUNTIME_DIR/shellcamp/shellcampd
 
 Sandboxes have no network by default. `bin/shellcampd -docker-network bridge` gives docker sandboxes internet through NAT (ping, apt, git); they can then also reach the host and the LAN, so keep it to dev machines.
 
-For a network lab: `docker build -t shellcamp-net images/net`, then `bin/api -image shellcamp-net -syslab`. syslab adds NET_ADMIN, so sessions can make links, routes and firewall rules in their own network namespace. `ip netns` also needs SYS_ADMIN, which only the native driver gives (docker has no user namespace to contain it).
+For a network lab: `docker build -t shellcamp-net images/net`, then `bin/api -image shellcamp-net -syslab`. syslab adds NET_ADMIN, so sessions can make links, addresses and routes in their own network namespace. The native driver blocks netfilter (nftables, iptables) for every profile: no firewall labs, and the kernel code with a record of escapes stays out of reach. `ip netns` also needs SYS_ADMIN, which only the native driver gives (docker has no user namespace to contain it).
 
 With the daemon running, drive it by hand:
 
