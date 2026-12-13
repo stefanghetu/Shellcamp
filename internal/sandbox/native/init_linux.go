@@ -77,8 +77,10 @@ func Init() error {
 	oob := make([]byte, unix.CmsgSpace(4))
 	for {
 		// CLOEXEC: a script's source fd must not leak into what spawn forks
-		// no EINTR: Go installs its handlers with SA_RESTART
 		n, oobn, flags, _, err := unix.Recvmsg(ctlFD, buf, oob, unix.MSG_CMSG_CLOEXEC)
+		if err == unix.EINTR {
+			continue // cheap insurance: returning here would end the sandbox
+		}
 		if err != nil || n == 0 {
 			return err // the daemon is gone, the sandbox goes with it
 		}
