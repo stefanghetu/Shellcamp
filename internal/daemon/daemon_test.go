@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"fmt"
 	"io"
@@ -251,110 +252,91 @@ func TestDeadline(t *testing.T) {
 	eventually(t, func() bool { return d.wasDestroyed("s1") })
 }
 
-// slowCreates makes the fake driver's Create block until the returned func is called.
-func slowCreates(d *fakeDriver) func() {
+// slowCreate starts Create(id) on a driver that blocks until release, and returns once it is in the driver.
+func slowCreate(t *testing.T, d *fakeDriver, c pb.SandboxServiceClient, id string) (release func(), created chan error) {
 	ch := make(chan struct{})
 	d.mu.Lock()
 	d.slow = ch
 	d.mu.Unlock()
-	return sync.OnceFunc(func() { close(ch) })
+	release = sync.OnceFunc(func() { close(ch) })
+	t.Cleanup(release)
+	created = make(chan error, 1)
+	if id != "" {
+		go func() { _, err := c.Create(t.Context(), req(id, time.Hour)); created <- err }()
+		eventually(t, func() bool { return d.inFlight() == 1 })
+	}
+	return release, created
 }
 
-// counts returns sessions, reserved slots, id locks held and sandboxes alive in the driver.
-func counts(srv *Server, d *fakeDriver) (int, int, int, int) {
+// createN runs Create for s0..s<n-1> at once and counts the status codes.
+func createN(c pb.SandboxServiceClient, n int) map[codes.Code]int {
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	got := map[codes.Code]int{}
+	for i := range n {
+		wg.Go(func() {
+			_, err := c.Create(context.Background(), req(fmt.Sprint("s", i), time.Hour))
+			mu.Lock()
+			got[status.Code(err)]++
+			mu.Unlock()
+		})
+	}
+	wg.Wait()
+	return got
+}
+
+// settled fails unless n sessions and n sandboxes exist and no slot or id lock is held.
+func settled(t *testing.T, srv *Server, d *fakeDriver, n int) {
+	t.Helper()
 	srv.mu.Lock()
 	defer srv.mu.Unlock()
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return len(srv.sessions), srv.reserved, len(srv.ids), len(d.live)
+	if len(srv.sessions) != n || srv.reserved != 0 || len(srv.ids) != 0 || len(d.live) != n {
+		t.Fatalf("sessions %d, reserved %d, id locks %d, live %d; want %d", len(srv.sessions), srv.reserved, len(srv.ids), len(d.live), n)
+	}
 }
 
 func TestCreateParallel(t *testing.T) {
 	srv, d, c := setup(t, 10, 3)
-	release := slowCreates(d)
-	defer release()
-	var wg sync.WaitGroup
-	errs := make(chan error, 6)
-	for i := range 6 {
-		wg.Go(func() { _, err := c.Create(t.Context(), req(fmt.Sprint("s", i), time.Hour)); errs <- err })
-	}
+	release, _ := slowCreate(t, d, c, "")
+	done := make(chan map[codes.Code]int)
+	go func() { done <- createN(c, 6) }()
 	eventually(t, func() bool { return d.inFlight() == 3 })
 	time.Sleep(50 * time.Millisecond) // a fourth start would show up here
-	if n := d.inFlight(); n != 3 {
-		t.Fatalf("in flight = %d, want 3", n)
-	}
 	release()
-	wg.Wait()
-	close(errs)
-	for err := range errs {
-		if err != nil {
-			t.Fatal(err)
-		}
+	if got := <-done; got[codes.OK] != 6 || d.peak != 3 {
+		t.Fatalf("codes %v, peak %d", got, d.peak)
 	}
-	if n, r, l, live := counts(srv, d); n != 6 || r != 0 || l != 0 || live != 6 || d.peak != 3 {
-		t.Fatalf("sessions %d, reserved %d, id locks %d, live %d, peak %d", n, r, l, live, d.peak)
-	}
+	settled(t, srv, d, 6)
 }
 
 func TestMaxSessionsBurst(t *testing.T) {
 	srv, d, c := setup(t, 5, 20)
-	time.AfterFunc(50*time.Millisecond, slowCreates(d)) // the whole burst checks the limit while creates are in flight
-	var wg sync.WaitGroup
-	var mu sync.Mutex
-	ok, full := 0, 0
-	for i := range 20 {
-		wg.Go(func() {
-			_, err := c.Create(t.Context(), req(fmt.Sprint("s", i), time.Hour))
-			mu.Lock()
-			defer mu.Unlock()
-			switch status.Code(err) {
-			case codes.OK:
-				ok++
-			case codes.ResourceExhausted:
-				full++
-			default:
-				t.Error(err)
-			}
-		})
+	release, _ := slowCreate(t, d, c, "")
+	time.AfterFunc(50*time.Millisecond, release) // the whole burst checks the limit while creates are in flight
+	if got := createN(c, 20); got[codes.OK] != 5 || got[codes.ResourceExhausted] != 15 {
+		t.Fatalf("codes %v", got)
 	}
-	wg.Wait()
-	if n, r, l, live := counts(srv, d); ok != 5 || full != 15 || n != 5 || r != 0 || l != 0 || live != 5 {
-		t.Fatalf("ok %d, full %d, sessions %d, reserved %d, id locks %d, live %d", ok, full, n, r, l, live)
-	}
+	settled(t, srv, d, 5)
 }
 
 func TestDestroyDuringCreate(t *testing.T) {
 	srv, d, c := setup(t, 5, 5)
-	release := slowCreates(d)
-	defer release()
-	created := make(chan error, 1)
-	go func() { _, err := c.Create(t.Context(), req("s1", time.Hour)); created <- err }()
-	eventually(t, func() bool { return d.inFlight() == 1 })
+	release, created := slowCreate(t, d, c, "s1")
 	destroyed := make(chan error, 1)
 	go func() { _, err := c.Destroy(t.Context(), &pb.DestroyRequest{SessionId: "s1"}); destroyed <- err }()
 	time.Sleep(50 * time.Millisecond) // let destroy reach the id lock
 	release()
-	if err := <-created; err != nil {
+	if err := cmp.Or(<-created, <-destroyed); err != nil {
 		t.Fatal(err)
 	}
-	if err := <-destroyed; err != nil {
-		t.Fatal(err)
-	}
-	if _, err := srv.get("s1"); status.Code(err) != codes.NotFound {
-		t.Fatalf("get after destroy: %v", err)
-	}
-	if n, r, l, live := counts(srv, d); n != 0 || r != 0 || l != 0 || live != 0 {
-		t.Fatalf("sessions %d, reserved %d, id locks %d, live %d", n, r, l, live)
-	}
+	settled(t, srv, d, 0)
 }
 
 func TestDestroyNotBlockedByCreate(t *testing.T) {
 	_, d, c := setup(t, 5, 5, "a")
-	release := slowCreates(d)
-	defer release()
-	created := make(chan error, 1)
-	go func() { _, err := c.Create(t.Context(), req("b", time.Hour)); created <- err }()
-	eventually(t, func() bool { return d.inFlight() == 1 })
+	release, created := slowCreate(t, d, c, "b")
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	if _, err := c.Destroy(ctx, &pb.DestroyRequest{SessionId: "a"}); err != nil {
@@ -364,6 +346,21 @@ func TestDestroyNotBlockedByCreate(t *testing.T) {
 	if err := <-created; err != nil {
 		t.Fatal(err)
 	}
+}
+
+func TestDestroyLockHonorsCtx(t *testing.T) {
+	srv, d, c := setup(t, 5, 5)
+	release, created := slowCreate(t, d, c, "s1")
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := srv.Destroy(ctx, &pb.DestroyRequest{SessionId: "s1"}); status.Code(err) != codes.DeadlineExceeded {
+		t.Fatalf("destroy on a held id: %v", err)
+	}
+	release()
+	if err := <-created; err != nil {
+		t.Fatal(err)
+	}
+	settled(t, srv, d, 1)
 }
 
 func TestExpireSparesRecreated(t *testing.T) {
@@ -384,7 +381,7 @@ func TestExpireSparesRecreated(t *testing.T) {
 	srv.sessions["s1"] = fresh
 	srv.mu.Unlock()
 	unlock()
-	eventually(t, func() bool { _, _, l, _ := counts(srv, d); return l == 0 })
+	eventually(t, func() bool { srv.mu.Lock(); defer srv.mu.Unlock(); return len(srv.ids) == 0 })
 	if got, _ := srv.get("s1"); got != fresh || d.wasDestroyed("s1") {
 		t.Fatal("the old timer destroyed the re-created session")
 	}
@@ -392,13 +389,9 @@ func TestExpireSparesRecreated(t *testing.T) {
 
 func TestCloseWaitsForCreates(t *testing.T) {
 	srv, d, c := setup(t, 5, 5)
-	release := slowCreates(d)
-	defer release()
-	created := make(chan error, 1)
-	go func() { _, err := c.Create(t.Context(), req("s1", time.Hour)); created <- err }()
-	eventually(t, func() bool { return d.inFlight() == 1 })
-	closed := make(chan error, 1)
-	go func() { closed <- srv.Close(t.Context()) }()
+	release, created := slowCreate(t, d, c, "s1")
+	closed := make(chan struct{})
+	go func() { srv.Close(); close(closed) }()
 	eventually(t, func() bool { srv.mu.Lock(); defer srv.mu.Unlock(); return srv.closing })
 	ctx, cancel := context.WithTimeout(t.Context(), time.Second) // a create let through would hang in the slow driver
 	defer cancel()
@@ -411,41 +404,9 @@ func TestCloseWaitsForCreates(t *testing.T) {
 	case <-time.After(50 * time.Millisecond):
 	}
 	release()
-	if err := <-closed; err != nil {
+	<-closed
+	if err := cmp.Or(srv.DestroyAll(t.Context()), <-created); err != nil {
 		t.Fatal(err)
 	}
-	if err := srv.DestroyAll(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if err := <-created; err != nil {
-		t.Fatal(err)
-	}
-	if _, _, _, live := counts(srv, d); live != 0 {
-		t.Fatalf("live %d after close and DestroyAll", live)
-	}
-}
-
-func TestDestroyLockHonorsCtx(t *testing.T) {
-	srv, d, c := setup(t, 5, 5)
-	release := slowCreates(d)
-	defer release()
-	created := make(chan error, 1)
-	go func() { _, err := c.Create(t.Context(), req("s1", time.Hour)); created <- err }()
-	eventually(t, func() bool { return d.inFlight() == 1 })
-	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
-	defer cancel()
-	start := time.Now()
-	if _, err := srv.Destroy(ctx, &pb.DestroyRequest{SessionId: "s1"}); status.Code(err) != codes.DeadlineExceeded {
-		t.Fatalf("destroy on a held id: %v", err)
-	}
-	if el := time.Since(start); el > time.Second {
-		t.Fatalf("destroy took %v", el)
-	}
-	release()
-	if err := <-created; err != nil {
-		t.Fatal(err)
-	}
-	if n, r, l, live := counts(srv, d); n != 1 || r != 0 || l != 0 || live != 1 {
-		t.Fatalf("sessions %d, reserved %d, id locks %d, live %d", n, r, l, live)
-	}
+	settled(t, srv, d, 0)
 }

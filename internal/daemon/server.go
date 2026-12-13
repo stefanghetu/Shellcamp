@@ -95,18 +95,12 @@ func (s *Server) lock(ctx context.Context, id string) (func(), error) {
 }
 
 // Close refuses new creates and waits for those in flight, so a DestroyAll after it sees their sandboxes.
-func (s *Server) Close(ctx context.Context) error {
+// shortcut: no timeout of its own, relies on the driver honoring setupTimeout; add a ctx if a driver hangs.
+func (s *Server) Close() {
 	s.mu.Lock()
 	s.closing = true // every creates.Add happened under mu before this, so Wait cannot race an Add
 	s.mu.Unlock()
-	done := make(chan struct{})
-	go func() { s.creates.Wait(); close(done) }()
-	select {
-	case <-done:
-		return nil
-	case <-ctx.Done():
-		return ctx.Err()
-	}
+	s.creates.Wait()
 }
 
 // grpcErr keeps driver details out of gRPC codes: missing things are NotFound, the rest Internal.
@@ -153,7 +147,7 @@ func (s *Server) Create(ctx context.Context, req *pb.CreateRequest) (*pb.CreateR
 
 	unlock, err := s.lock(ctx, req.SessionId)
 	if err != nil {
-		return nil, status.FromContextError(err).Err()
+		return nil, grpcErr(err)
 	}
 	defer unlock()
 	s.mu.Lock()
@@ -189,7 +183,7 @@ func (s *Server) Create(ctx context.Context, req *pb.CreateRequest) (*pb.CreateR
 	case s.starting <- struct{}{}:
 		defer func() { <-s.starting }()
 	case <-ctx.Done():
-		return nil, status.FromContextError(ctx.Err()).Err()
+		return nil, grpcErr(ctx.Err())
 	}
 
 	spec := sandbox.Spec{

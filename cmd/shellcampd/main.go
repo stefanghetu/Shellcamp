@@ -76,12 +76,7 @@ func run(socket, driver, images string, maxSessions, maxStarting int) error {
 	if err := gs.Serve(lis); err != nil {
 		return err
 	}
-	// creates still in the driver after gs.Stop would make sandboxes the DestroyAll below misses
-	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
-	defer cancel()
-	if err := srv.Close(ctx); err != nil {
-		log.Printf("waiting for creates: %v", err)
-	}
+	srv.Close()         // a create still in the driver would make a sandbox DestroyAll misses
 	return destroyAll() // sandboxes would outlive their deadline timers otherwise
 }
 
