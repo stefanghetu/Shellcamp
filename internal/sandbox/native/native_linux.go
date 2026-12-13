@@ -1,3 +1,5 @@
+//go:build amd64 || arm64
+
 // package native is the custom runtime: namespaces and an overlay root,
 // with shellcamp-init as PID 1 and agent inside each sandbox.
 package native
@@ -6,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"maps"
 	"net"
@@ -29,7 +32,9 @@ const (
 	hostID         = 100000 // root inside every sandbox, like docker userns-remap
 	idCount        = 65536
 	defaultTmpfsMB = 256
-	maxMsg         = 128 // agent messages are untrusted, a longer one ends the connection
+	maxMsg         = 128     // agent messages are untrusted, a longer one ends the connection
+	maxFileSize    = 1 << 20 // ReadFile cap
+	controllers    = "+cpu +memory +pids"
 )
 
 var (
@@ -39,7 +44,7 @@ var (
 
 type Driver struct {
 	images, state, init string
-	parent              string // this driver's cgroup v2 dir, sandboxes go in s-<id>; a field so tests can fake it
+	parent              string // this driver's cgroup v2 dir, sandboxes go in s-<id>
 	mu                  sync.Mutex
 	boxes               map[string]*box
 }
@@ -73,25 +78,17 @@ func New(images, state, init string) (*Driver, error) {
 	}
 	// shortcut: cgroup root fixed to /sys/fs/cgroup, add a flag when the daemon runs in a delegated systemd subtree.
 	d := &Driver{images: images, state: state, init: init, parent: filepath.Join("/sys/fs/cgroup", name), boxes: map[string]*box{}}
-	if err := d.setupCgroups(); err != nil {
+	if err := os.MkdirAll(d.parent, 0o755); err != nil {
 		return nil, err
 	}
-	ids, err := d.leftovers()
-	if err != nil {
-		return nil, err
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	for _, id := range ids { // a crashed run's sandboxes, so List starts clean
-		if err := d.teardown(ctx, id, nil); err != nil {
+	// controllers down to the driver's cgroup; the daemon must not live in
+	// a cgroup that enables them (no internal processes), see README
+	for _, p := range []string{filepath.Dir(d.parent), d.parent} {
+		if err := os.WriteFile(filepath.Join(p, "cgroup.subtree_control"), []byte(controllers), 0o644); err != nil {
 			return nil, err
 		}
 	}
-	return d, nil
-}
-
-// leftovers finds sandboxes in the state dir and the cgroup tree.
-func (d *Driver) leftovers() ([]string, error) {
+	// a crashed run's sandboxes, so List starts clean
 	var ids []string
 	for _, dir := range []string{d.state, d.parent} {
 		ents, err := os.ReadDir(dir)
@@ -108,7 +105,14 @@ func (d *Driver) leftovers() ([]string, error) {
 			}
 		}
 	}
-	return ids, nil
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for _, id := range ids {
+		if err := d.teardown(ctx, id, nil); err != nil {
+			return nil, err
+		}
+	}
+	return d, nil
 }
 
 func (d *Driver) Create(ctx context.Context, s sandbox.Spec) error {
@@ -174,21 +178,46 @@ func (d *Driver) create(ctx context.Context, s sandbox.Spec) (*box, error) {
 	if err := d.teardown(ctx, s.ID, nil); err != nil { // leftovers of a failed Create
 		return nil, err
 	}
-	cg, err := d.newCgroup(s.ID, s.Limits)
-	if err == nil {
-		var b *box
-		b, err = d.start(ctx, filepath.Join(d.state, s.ID), lower, s, cg)
-		cg.Close()
-		if err == nil {
-			b.cg = d.cgroup(s.ID)
-			return b, nil
-		}
+	b, err := d.start(ctx, lower, s)
+	if err != nil {
+		return nil, errors.Join(err, d.teardown(context.WithoutCancel(ctx), s.ID, nil))
 	}
-	return nil, errors.Join(err, d.teardown(context.WithoutCancel(ctx), s.ID, nil))
+	return b, nil
 }
 
-// start mounts the overlay root and clones shellcamp-init into new namespaces.
-func (d *Driver) start(ctx context.Context, dir, lower string, s sandbox.Spec, cg *os.File) (*box, error) {
+// start makes the cgroup, mounts the overlay root and clones shellcamp-init
+// into new namespaces inside that cgroup.
+func (d *Driver) start(ctx context.Context, lower string, s sandbox.Spec) (*box, error) {
+	cgPath := d.cgroup(s.ID)
+	if err := os.Mkdir(cgPath, 0o755); err != nil {
+		return nil, err
+	}
+	for _, kv := range [][2]string{
+		{"memory.max", strconv.FormatUint(uint64(s.Limits.MemoryMB)<<20, 10)},
+		{"memory.swap.max", "0"},
+		{"memory.oom.group", "1"}, // an OOM ends the whole sandbox, not a random process in it
+		{"pids.max", strconv.FormatUint(uint64(s.Limits.Pids), 10)},
+		{"cpu.max", fmt.Sprintf("%d 100000", max(uint64(s.Limits.CPUMillis)*100, 1000))}, // the kernel rejects a quota under 1 ms
+	} {
+		p := filepath.Join(cgPath, kv[0])
+		if kv[0] == "memory.swap.max" {
+			// missing without swap accounting; stat because an O_CREAT write there fails with EACCES, not ENOENT.
+			// shortcut: with swap but swapaccount=0 a sandbox can swap past memory.max, refuse to start then if it matters.
+			if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
+				continue
+			}
+		}
+		if err := os.WriteFile(p, []byte(kv[1]), 0o644); err != nil {
+			return nil, err
+		}
+	}
+	cg, err := os.Open(cgPath)
+	if err != nil {
+		return nil, err
+	}
+	defer cg.Close()
+
+	dir := filepath.Join(d.state, s.ID)
 	tmpfsMB := s.Limits.TmpfsMB
 	if tmpfsMB == 0 {
 		tmpfsMB = defaultTmpfsMB
@@ -224,7 +253,8 @@ func (d *Driver) start(ctx context.Context, dir, lower string, s sandbox.Spec, c
 	if err != nil {
 		return nil, err
 	}
-	b := &box{ctl: c.(*net.UnixConn), replies: make(chan reply, 1), dead: make(chan struct{}), shells: map[uint32]*terminal{}}
+	b := newBox(c.(*net.UnixConn))
+	b.cg = cgPath
 	bin, err := os.Open(d.init)
 	if err != nil {
 		b.ctl.Close()
@@ -287,35 +317,42 @@ func (d *Driver) Destroy(ctx context.Context, id string) error {
 	return err
 }
 
-// teardown kills the cgroup, waits for it to empty, unmounts, then removes
-// the cgroup. b is nil for leftovers.
+// teardown kills the cgroup, waits for it to empty, undoes start's mounts,
+// then removes the cgroup. b is nil for leftovers; missing parts are fine.
 func (d *Driver) teardown(ctx context.Context, id string, b *box) error {
 	cg := d.cgroup(id)
-	err := killCgroup(ctx, cg)
+	err := os.WriteFile(filepath.Join(cg, "cgroup.kill"), []byte("1"), 0o644)
+	for err == nil {
+		var n uint64
+		if n, err = cgValue(filepath.Join(cg, "cgroup.events"), "populated"); err != nil || n == 0 {
+			break
+		}
+		// shortcut: polls cgroup.events, switch to inotify on it if teardown latency matters.
+		select {
+		case <-ctx.Done():
+			err = fmt.Errorf("cgroup %s still populated: %w", cg, ctx.Err())
+		case <-time.After(10 * time.Millisecond):
+		}
+	}
+	if errors.Is(err, fs.ErrNotExist) {
+		err = nil // no cgroup, nothing to kill
+	}
 	if b != nil {
 		b.kill() // reaps init
 	}
 	if err != nil {
 		return err
 	}
-	if err := unmount(filepath.Join(d.state, id)); err != nil {
-		return err
-	}
-	if err := os.Remove(cg); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	return nil
-}
-
-// unmount undoes start's mounts; missing ones are fine.
-func unmount(dir string) error {
+	dir := filepath.Join(d.state, id)
 	for _, p := range []string{filepath.Join(dir, "root"), dir} {
 		if err := unix.Unmount(p, unix.MNT_DETACH); err != nil && err != unix.EINVAL && err != unix.ENOENT {
 			return fmt.Errorf("unmount %s: %w", p, err)
 		}
 	}
-	if err := os.Remove(dir); err != nil && !errors.Is(err, fs.ErrNotExist) { // not RemoveAll: never recurse into a mount
-		return err
+	for _, p := range []string{dir, cg} { // not RemoveAll: never recurse into a mount
+		if err := os.Remove(p); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
 	}
 	return nil
 }
@@ -324,6 +361,133 @@ func (d *Driver) List(ctx context.Context) ([]string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return slices.Collect(maps.Keys(d.boxes)), nil
+}
+
+func (d *Driver) cgroup(id string) string {
+	return filepath.Join(d.parent, "s-"+id)
+}
+
+func (d *Driver) box(id string) (*box, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if b := d.boxes[id]; b != nil && b.starting == nil {
+		return b, nil
+	}
+	return nil, sandbox.ErrNotFound
+}
+
+// Every check but RunScript reads the sandbox from outside: nothing here runs inside it.
+
+func (d *Driver) Stats(ctx context.Context, id string) (sandbox.Stats, error) {
+	b, err := d.box(id)
+	if err != nil {
+		return sandbox.Stats{}, err
+	}
+	cpu, err := cgValue(filepath.Join(b.cg, "cpu.stat"), "usage_usec")
+	if err != nil {
+		return sandbox.Stats{}, err
+	}
+	mem, err := cgValue(filepath.Join(b.cg, "memory.current"), "")
+	if err != nil {
+		return sandbox.Stats{}, err
+	}
+	pids, err := cgValue(filepath.Join(b.cg, "pids.current"), "")
+	return sandbox.Stats{CPUUsageUsec: cpu, MemoryBytes: mem, Pids: uint32(pids)}, err
+}
+
+// cgValue reads key from a flat keyed cgroup file ("key value" lines), or
+// the whole file as one number when key is "".
+func cgValue(path, key string) (uint64, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return 0, err
+	}
+	if key == "" {
+		return strconv.ParseUint(strings.TrimSpace(string(data)), 10, 64)
+	}
+	for line := range strings.Lines(string(data)) {
+		if f := strings.Fields(line); len(f) == 2 && f[0] == key {
+			return strconv.ParseUint(f[1], 10, 64)
+		}
+	}
+	return 0, fmt.Errorf("no %s in %s", key, path)
+}
+
+func (d *Driver) ReadFile(ctx context.Context, id, path string) ([]byte, error) {
+	if _, err := d.box(id); err != nil {
+		return nil, err
+	}
+	return readIn(filepath.Join(d.state, id, "root"), path)
+}
+
+// readIn reads path as if root were /: symlinks and .. cannot leave root.
+// Mounts made inside the sandbox (proc, dev) are not seen, only its overlay.
+func readIn(root, path string) ([]byte, error) {
+	dir, err := unix.Open(root, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer unix.Close(dir)
+	fd, err := unix.Openat2(dir, path, &unix.OpenHow{
+		Flags:   unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NONBLOCK, // a fifo must not block the daemon
+		Resolve: unix.RESOLVE_IN_ROOT | unix.RESOLVE_NO_MAGICLINKS,
+	})
+	if err != nil {
+		return nil, &fs.PathError{Op: "open", Path: path, Err: err} // ENOENT matches fs.ErrNotExist
+	}
+	f := os.NewFile(uintptr(fd), path)
+	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if !fi.Mode().IsRegular() {
+		return nil, fmt.Errorf("%s: not a regular file", path)
+	}
+	return io.ReadAll(io.LimitReader(f, maxFileSize))
+}
+
+// Processes lists the sandbox's processes with host pids, without init:
+// checks must not see the agent, like the docker driver hides its keep-alive.
+func (d *Driver) Processes(ctx context.Context, id string) ([]sandbox.Process, error) {
+	b, err := d.box(id)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(filepath.Join(b.cg, "cgroup.procs"))
+	if err != nil {
+		return nil, err
+	}
+	var out []sandbox.Process
+	for _, s := range strings.Fields(string(data)) {
+		pid, err := strconv.Atoi(s)
+		if err != nil || pid == b.cmd.Process.Pid {
+			continue
+		}
+		cmd, err := os.ReadFile(filepath.Join("/proc", s, "cmdline"))
+		if err != nil || len(cmd) == 0 {
+			continue // exited meanwhile, or a zombie
+		}
+		out = append(out, sandbox.Process{PID: pid, Cmdline: strings.TrimSpace(strings.ReplaceAll(string(cmd), "\x00", " "))})
+	}
+	return out, nil
+}
+
+// ListeningPorts reads the sockets of init's network namespace.
+func (d *Driver) ListeningPorts(ctx context.Context, id string) ([]uint16, error) {
+	b, err := d.box(id)
+	if err != nil {
+		return nil, err
+	}
+	var data []byte
+	for _, f := range []string{"tcp", "tcp6"} {
+		s, err := os.ReadFile(fmt.Sprintf("/proc/%d/net/%s", b.cmd.Process.Pid, f))
+		if err != nil && !(f == "tcp6" && errors.Is(err, fs.ErrNotExist)) { // no tcp6 without ipv6
+			return nil, err
+		}
+		data = append(data, s...)
+	}
+	return sandbox.ParseListeningPorts(data), nil
 }
 
 // fields parses an agent message "verb n1 n2 ...": exactly n unsigned ints after verb.
