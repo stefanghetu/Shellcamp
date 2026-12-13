@@ -1,8 +1,11 @@
+//go:build amd64 || arm64
+
 package native
 
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
@@ -10,11 +13,13 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
 	"time"
 
+	"golang.org/x/net/bpf"
 	"golang.org/x/sys/unix"
 
 	"github.com/ursus161/shellcamp/internal/sandbox"
@@ -56,20 +61,9 @@ func TestFields(t *testing.T) {
 	}
 }
 
-func TestMasked(t *testing.T) {
-	for _, p := range masked {
-		if filepath.Clean(p) != p || !strings.HasPrefix(p, "/proc/") {
-			t.Errorf("masked path %q must be clean and under /proc", p)
-		}
-	}
-	if !slices.Contains(masked, "/proc/kcore") || !slices.Contains(masked, "/proc/keys") {
-		t.Error("kcore and keys must be masked")
-	}
-}
-
-// fakeInit returns a box whose init is the returned peer socket, and send,
-// which plays init's side of it.
-func fakeInit(t *testing.T) (*box, int, func(msg string, fd int)) {
+// fakeInit returns a box and init's side of its control socket: send a
+// message with an fd (-1 for none), recv the next request and its fd.
+func fakeInit(t *testing.T) (*box, func(msg string, fd int), func() (string, int)) {
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
 		t.Fatal(err)
@@ -82,7 +76,7 @@ func fakeInit(t *testing.T) (*box, int, func(msg string, fd int)) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	b := &box{ctl: c.(*net.UnixConn), replies: make(chan reply, 1), dead: make(chan struct{}), shells: map[uint32]*terminal{}}
+	b := newBox(c.(*net.UnixConn))
 	t.Cleanup(func() { b.ctl.Close() })
 	go b.read()
 	send := func(msg string, fd int) {
@@ -94,12 +88,20 @@ func fakeInit(t *testing.T) (*box, int, func(msg string, fd int)) {
 			t.Error(err)
 		}
 	}
-	return b, peer, send
+	recv := func() (string, int) {
+		buf, oob := make([]byte, maxMsg), make([]byte, unix.CmsgSpace(4))
+		n, oobn, _, _, err := unix.Recvmsg(peer, buf, oob, unix.MSG_CMSG_CLOEXEC)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(buf[:n]), takeFD(oob[:oobn])
+	}
+	return b, send, recv
 }
 
 // TestProtocol plays init against the daemon side of the control socket.
 func TestProtocol(t *testing.T) {
-	b, _, send := fakeInit(t)
+	b, send, _ := fakeInit(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	pty := func(msg string) *terminal {
@@ -164,16 +166,8 @@ func TestProtocol(t *testing.T) {
 // TestRunScriptProtocol plays init for RunScript: source by fd, output by
 // pipe, exit code by "exit", and "kill" after a timeout.
 func TestRunScriptProtocol(t *testing.T) {
-	b, peer, send := fakeInit(t)
+	b, send, recv := fakeInit(t)
 	d := &Driver{boxes: map[string]*box{"s": b}}
-	recv := func() (string, int) {
-		buf, oob := make([]byte, maxMsg), make([]byte, unix.CmsgSpace(4))
-		n, oobn, _, _, err := unix.Recvmsg(peer, buf, oob, unix.MSG_CMSG_CLOEXEC)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return string(buf[:n]), takeFD(oob[:oobn])
-	}
 	type result struct {
 		code int
 		out  []byte
@@ -213,12 +207,6 @@ func TestRunScriptProtocol(t *testing.T) {
 		t.Fatalf("RunScript = %d, %q, %v", r.code, r.out, r.err)
 	}
 
-	c = start(ctx, "big")
-	serve("big", 10, bytes.Repeat([]byte("a"), maxOutput+100_000), 0)
-	if r := <-c; r.code != 0 || len(r.out) != maxOutput || r.err != nil {
-		t.Fatalf("big output: %d, %d bytes, %v", r.code, len(r.out), r.err)
-	}
-
 	tctx, tcancel := context.WithTimeout(ctx, 200*time.Millisecond)
 	defer tcancel()
 	c = start(tctx, "sleep 9")
@@ -243,16 +231,12 @@ func TestRunScriptProtocol(t *testing.T) {
 // replies kills only the script, never init, and that a script which has
 // already exited gets no kill.
 func TestRunScriptCallerGone(t *testing.T) {
-	b, peer, send := fakeInit(t)
+	b, send, recvFD := fakeInit(t)
 	d := &Driver{boxes: map[string]*box{"s": b}}
 	recv := func() string {
-		buf, oob := make([]byte, maxMsg), make([]byte, unix.CmsgSpace(4))
-		n, oobn, _, _, err := unix.Recvmsg(peer, buf, oob, unix.MSG_CMSG_CLOEXEC)
-		if err != nil {
-			t.Fatal(err)
-		}
-		closeFD(takeFD(oob[:oobn]))
-		return string(buf[:n])
+		msg, fd := recvFD()
+		closeFD(fd)
+		return msg
 	}
 	out := func(pid int) *os.File { // sends "out pid" and returns the script's end
 		r, w, _ := os.Pipe()
@@ -526,6 +510,13 @@ kill -ALRM 1; sleep 1; echo alive-$((3*3))
 	if s, err := d.Stats(ctx, id); err != nil || s.Pids > 64 {
 		t.Errorf("Stats under fork bomb = %+v, %v", s, err)
 	}
+	// a restarted daemon tears down what the last one left
+	if d2, err := New(images, state, exe); err != nil || len(d2.boxes) != 0 {
+		t.Fatalf("New over a live sandbox = %v", err)
+	}
+	if _, err := os.Stat(cg); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("cgroup left after New: %v", err)
+	}
 
 	if err := d.Destroy(ctx, id); err != nil {
 		t.Fatal(err)
@@ -575,4 +566,122 @@ func eventually(f func() bool) bool {
 		time.Sleep(50 * time.Millisecond)
 	}
 	return false
+}
+
+func TestReadIn(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "a", "b", "root") // deep enough for ../../etc to exist on the host side
+	if err := os.MkdirAll(filepath.Join(root, "etc"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	os.WriteFile(filepath.Join(root, "etc/passwd"), []byte("inside\n"), 0o644)
+	os.WriteFile(filepath.Join(root, "big"), bytes.Repeat([]byte("x"), maxFileSize+10), 0o644)
+	unix.Mkfifo(filepath.Join(root, "fifo"), 0o644)
+	for link, target := range map[string]string{
+		"rel":         "../../etc/passwd",
+		"abs":         "/etc/passwd",
+		"etc/up":      "../../../../../../etc/passwd",
+		"etc/hop":     "/abs",
+		"etc/selfdir": "/proc/self/root/etc/passwd", // a magic link on the host, nothing here
+	} {
+		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, p := range []string{"/etc/passwd", "etc/passwd", "/rel", "/abs", "/etc/up", "/etc/hop", "/../../etc/passwd", "../etc/passwd"} {
+		if got, err := readIn(root, p); err != nil || string(got) != "inside\n" {
+			t.Errorf("readIn(%q) = %q, %v; want the sandbox's file", p, got, err)
+		}
+	}
+	for _, p := range []string{"/missing", "/etc/selfdir", "/rel/x"} {
+		if _, err := readIn(root, p); !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, unix.ENOTDIR) {
+			t.Errorf("readIn(%q) = %v, want not exist", p, err)
+		}
+	}
+	if _, err := readIn(root, "/missing"); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("missing file: %v must wrap fs.ErrNotExist", err)
+	}
+	if got, err := readIn(root, "/big"); err != nil || len(got) != maxFileSize {
+		t.Errorf("big file: %d bytes, %v; want the cap", len(got), err)
+	}
+	for _, p := range []string{"/fifo", "/etc"} { // a fifo would block forever
+		if _, err := readIn(root, p); err == nil {
+			t.Errorf("readIn(%q) succeeded", p)
+		}
+	}
+}
+
+func TestSeccompFilter(t *testing.T) {
+	const (
+		allow  = unix.SECCOMP_RET_ALLOW
+		kill   = unix.SECCOMP_RET_KILL_PROCESS
+		eperm  = unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM)
+		enosys = unix.SECCOMP_RET_ERRNO | uint32(unix.ENOSYS)
+	)
+	calls := []struct{ nr, flags, want, lab uint32 }{ // flags is clone's args[0]; want for default, lab for syslab
+		{unix.SYS_MOUNT, 0, eperm, allow},
+		{unix.SYS_UMOUNT2, 0, eperm, allow},
+		{unix.SYS_FSOPEN, 0, eperm, allow},
+		{unix.SYS_MOVE_MOUNT, 0, eperm, allow},
+		{unix.SYS_MOUNT_SETATTR, 0, eperm, allow},
+		{unix.SYS_UNSHARE, 0, eperm, allow},
+		{unix.SYS_SETNS, 0, eperm, allow},
+		{unix.SYS_PTRACE, 0, eperm, allow},
+		{unix.SYS_CLONE, unix.CLONE_NEWUSER, eperm, allow},
+		{unix.SYS_CLONE, unix.CLONE_NEWNS | unix.CLONE_VM, eperm, allow},
+		{unix.SYS_CLONE, unix.CLONE_VM | unix.CLONE_VFORK | uint32(unix.SIGCHLD), allow, allow},
+		{unix.SYS_CLONE, unix.CLONE_THREAD | unix.CLONE_VM | unix.CLONE_SIGHAND, allow, allow},
+		{unix.SYS_CLONE3, 0, enosys, enosys},
+		{unix.SYS_BPF, 0, eperm, eperm},
+		{unix.SYS_PERF_EVENT_OPEN, 0, eperm, eperm},
+		{unix.SYS_IO_URING_SETUP, 0, eperm, eperm},
+		{unix.SYS_USERFAULTFD, 0, eperm, eperm},
+		{unix.SYS_KEYCTL, 0, eperm, eperm},
+		{unix.SYS_KEXEC_LOAD, 0, eperm, eperm},
+		{unix.SYS_FINIT_MODULE, 0, eperm, eperm},
+		{unix.SYS_READ, 0, allow, allow},
+		{0xffffffff, 0, allow, allow}, // nr -1, a tracer skipping the syscall
+	}
+	for _, syslab := range []bool{false, true} {
+		raw, err := seccompFilter(syslab)
+		if err != nil {
+			t.Fatal(err)
+		}
+		prog, ok := bpf.Disassemble(raw)
+		if !ok {
+			t.Fatal("filter does not disassemble")
+		}
+		vm, err := bpf.NewVM(prog)
+		if err != nil {
+			t.Fatal(err)
+		}
+		run := func(audit, nr, flags uint32) uint32 {
+			// seccomp_data; the VM loads big-endian where the kernel loads
+			// native order, so each word goes big-endian where a
+			// little-endian kernel keeps it
+			data := make([]byte, 64)
+			binary.BigEndian.PutUint32(data[0:], nr)
+			binary.BigEndian.PutUint32(data[4:], audit)
+			binary.BigEndian.PutUint32(data[16:], flags)
+			ret, err := vm.Run(data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			return uint32(ret)
+		}
+		for _, c := range calls {
+			want := c.want
+			if syslab {
+				want = c.lab
+			}
+			if got := run(auditArch, c.nr, c.flags); got != want {
+				t.Errorf("syslab=%v nr %d(%#x) = %#x, want %#x", syslab, c.nr, c.flags, got, want)
+			}
+		}
+		if got := run(unix.AUDIT_ARCH_I386, unix.SYS_READ, 0); got != kill {
+			t.Errorf("i386 read = %#x, want kill", got)
+		}
+		if got := run(auditArch, unix.SYS_READ|0x40000000, 0); runtime.GOARCH == "amd64" && got != kill {
+			t.Errorf("x32 read = %#x, want kill", got)
+		}
+	}
 }

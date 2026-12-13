@@ -1,3 +1,5 @@
+//go:build amd64 || arm64
+
 package native
 
 import (
@@ -9,6 +11,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"sync"
 	"time"
 
@@ -19,9 +22,12 @@ import (
 
 var errInitGone = errors.New("native: sandbox init exited")
 
-// replyTimeout bounds how long init may take to answer a request; past it the
-// agent is stuck and the sandbox is killed.
-const replyTimeout = 10 * time.Second
+const (
+	// replyTimeout bounds how long init may take to answer a request; past it
+	// the agent is stuck and the sandbox is killed.
+	replyTimeout = 10 * time.Second
+	maxOutput    = 64 << 10 // RunScript output cap, same as docker
+)
 
 // box is one running sandbox, seen through its init.
 type box struct {
@@ -39,6 +45,14 @@ type box struct {
 type reply struct {
 	t   *terminal
 	err error
+}
+
+func newBox(ctl *net.UnixConn) *box {
+	return &box{ctl: ctl, replies: make(chan reply, 1), dead: make(chan struct{}), shells: map[uint32]*terminal{}}
+}
+
+func oomKills(cg string) (uint64, error) {
+	return cgValue(filepath.Join(cg, "memory.events"), "oom_kill")
 }
 
 // read dispatches agent messages: "ready", "pty <pid>" with the PTY master
