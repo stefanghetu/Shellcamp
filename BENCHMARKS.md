@@ -45,4 +45,23 @@ Same machine and bench settings, `-cycles 20`. The daemon no longer has createMu
 
 After the run List returned no bench sessions and `docker ps -aq --filter label=shellcamp.session` returned nothing. A single start is unchanged at about 300 ms, so 30 starts now take roughly four waves of 8, each slower than a lone start since 8 starts contend in dockerd. p99 at 1.1 s is still over the 500 ms target; the rest is driver speed.
 
-On the native driver creates stay serialized inside the driver, which holds its own d.mu across start(), and its Destroy takes the same lock, so there a destroy can still wait on another id's start.
+## 2026-12-13, native driver
+
+Same machine. shellcampd `-driver native` ran as root inside a privileged Docker container with its own cgroup namespace (the container's processes moved to a leaf cgroup first, as `scripts/test-native.sh` does), image alpine owned by uid 100000, bench at `-n 30 -cycles 100 -checks 200`. The driver no longer holds its lock across a start, so the daemon's parallel starts reach it.
+
+30 concurrent starts finished in 63 ms.
+
+| | n | p50 | p95 | p99 | max | errors |
+|---|---:|---:|---:|---:|---:|---:|
+| create RPC, 30 concurrent | 30 | 39.5 ms | 62.2 ms | 62.2 ms | 62.2 ms | 0 |
+| create-to-prompt, 30 concurrent | 30 | 42.2 ms | 62.4 ms | 62.5 ms | 62.5 ms | 0 |
+| check file_exists | 200 | 0.1 ms | 0.2 ms | 0.5 ms | 0.8 ms | 0 |
+| destroy | 30 | 11.4 ms | 13.4 ms | 14.5 ms | 14.5 ms | 0 |
+| cycle create-to-prompt, sequential | 100 | 7.3 ms | 8.9 ms | 10.4 ms | 15.3 ms | 0 |
+| cycle total (create, prompt, destroy) | 100 | 18.4 ms | 21.0 ms | 21.8 ms | 26.5 ms | 0 |
+
+After the 100 cycles and after the daemon's SIGTERM: no shellcamp mounts in `/proc/self/mountinfo`, no `s-*` cgroups, an empty state dir.
+
+200 idle sessions (`sandboxctl create` in a loop, default limits) used 396 MiB by the sum of their `memory.current`, and MemAvailable dropped by 595 MiB, about 3 MiB per session. Memory is not what limits sessions on a 16 GB host; the cap is the plan's worst-case formula (memory limit plus tmpfs per session).
+
+Against the targets, all met on this machine: click-to-prompt p50 7 ms alone and 42 ms with 30 at once, p99 63 ms (target p50 < 150 ms, p99 < 500 ms); check p99 0.5 ms (< 200 ms); zero leftovers after 100 cycles; well over 200 idle sessions. Caveat: the daemon ran in a container, not under systemd on a host, and this is one machine.

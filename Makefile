@@ -1,4 +1,4 @@
-.PHONY: proto build daemon api test tools db-up db-down migrate-up migrate-down migrate-new db-psql
+.PHONY: proto build daemon api test test-native tools db-up db-down migrate-up migrate-down migrate-new db-psql
 
 # Needs buf, protoc-gen-go and protoc-gen-go-grpc on PATH (make tools).
 proto:
@@ -17,6 +17,10 @@ api: build
 test:
 	go vet ./...
 	go test ./...
+
+# The native driver as root, in a privileged container; see the script.
+test-native:
+	scripts/test-native.sh
 
 tools:
 	go install github.com/bufbuild/buf/cmd/buf@v1.75.0

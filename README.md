@@ -49,6 +49,7 @@ Linux kernel >= 5.14 with cgroup v2 for the native runtime. Other platforms can 
 make tools   # buf, protoc-gen-go, protoc-gen-go-grpc
 make         # lint + generate Go code from proto/
 make test    # vet + tests (Docker tests need a running Docker and the alpine image)
+make test-native  # the native driver as root, in a privileged container (no sudo needed)
 make daemon  # build and run shellcampd on $XDG_RUNTIME_DIR/shellcamp/shellcampd.sock
 ```
 
