@@ -113,6 +113,18 @@ func setup() error {
 	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
 		return fmt.Errorf("make / private: %w", err)
 	}
+	// the overlay came from the daemon's namespace, so it is locked here and
+	// pivot_root refuses it; a bind of it onto itself is ours
+	root, err := os.Getwd()
+	if err != nil {
+		return err
+	}
+	if err := unix.Mount(root, root, "", unix.MS_BIND|unix.MS_REC, ""); err != nil {
+		return fmt.Errorf("bind root: %w", err)
+	}
+	if err := unix.Chdir(root); err != nil { // onto the bind, not the mount under it
+		return err
+	}
 	for _, p := range []string{"proc", "dev"} {
 		if err := os.MkdirAll(p, 0o755); err != nil {
 			return err
