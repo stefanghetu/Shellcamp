@@ -119,8 +119,19 @@ func TestDriverEdges(t *testing.T) {
 	tctx, tcancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	d.RunScript(tctx, id, "while :; do :; done")
 	tcancel()
-	if !eventually(func() bool { return !running(t, d, ctx, id, "/bin/sh -c while") }) {
-		t.Error("script still running 3 s after its timeout")
+	for i := 0; ; i++ { // docker and the kernel act a moment late
+		procs, err := d.Processes(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !slices.ContainsFunc(procs, func(p sandbox.Process) bool { return strings.HasPrefix(p.Cmdline, "/bin/sh -c while") }) {
+			break
+		}
+		if i == 30 {
+			t.Error("script still running 3 s after its timeout")
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
 	}
 
 	// the OOM killer takes the shell: reason must be OOM
@@ -164,23 +175,4 @@ func TestSyslab(t *testing.T) {
 	if capEff&sysPtrace == 0 || capEff&sysAdmin != 0 || !strings.Contains(string(out), "Seccomp:\t0") {
 		t.Fatalf("syslab caps/seccomp wrong:\n%s", out)
 	}
-}
-
-// eventually polls cond for up to 3 s: docker and the kernel act a moment late.
-func eventually(cond func() bool) bool {
-	for range 30 {
-		if cond() {
-			return true
-		}
-		time.Sleep(100 * time.Millisecond)
-	}
-	return false
-}
-
-func running(t *testing.T, d *Driver, ctx context.Context, id, cmd string) bool {
-	procs, err := d.Processes(ctx, id)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return slices.ContainsFunc(procs, func(p sandbox.Process) bool { return strings.HasPrefix(p.Cmdline, cmd) })
 }

@@ -40,7 +40,6 @@ func (d *Driver) Create(ctx context.Context, s sandbox.Spec) error {
 		return errors.New("sandbox: memory, cpu and pids limits must be set") // docker reads 0 as unlimited
 	}
 	mem := int64(s.Limits.MemoryMB) << 20
-	pids := int64(s.Limits.Pids)
 	hc := &container.HostConfig{
 		NetworkMode: "none",
 		Init:        new(true), // reaps orphans, sleep would leave zombies
@@ -49,7 +48,7 @@ func (d *Driver) Create(ctx context.Context, s sandbox.Spec) error {
 			Memory:     mem,
 			MemorySwap: mem, // equal to Memory = no swap
 			NanoCPUs:   int64(s.Limits.CPUMillis) * 1e6,
-			PidsLimit:  &pids,
+			PidsLimit:  new(int64(s.Limits.Pids)),
 		},
 	}
 	if s.Profile == sandbox.ProfileSyslab {
