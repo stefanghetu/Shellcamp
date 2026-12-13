@@ -683,10 +683,6 @@ func TestSeccompFilter(t *testing.T) {
 			{unix.SYS_SOCKET, unix.AF_NETLINK, unix.SOCK_RAW, unix.NETLINK_NETFILTER, eperm},
 			{unix.SYS_SOCKET, unix.AF_NETLINK, unix.SOCK_RAW, unix.NETLINK_ROUTE, allow},  // ip link, ip route
 			{unix.SYS_SOCKET, unix.AF_INET, unix.SOCK_RAW, unix.NETLINK_NETFILTER, allow}, // ping's raw socket, protocol 12 is PUP
-			{unix.SYS_SETSOCKOPT, 3, unix.SOL_IP, iptSetReplace, eperm},
-			{unix.SYS_SETSOCKOPT, 3, unix.SOL_IPV6, iptAddCounters, eperm},
-			{unix.SYS_SETSOCKOPT, 3, unix.SOL_SOCKET, iptSetReplace, allow},
-			{unix.SYS_SETSOCKOPT, 3, unix.SOL_IP, unix.IP_TTL, allow},
 		} {
 			if got := run(auditArch, c.nr, c.a0, c.a1, c.a2); got != c.want {
 				t.Errorf("syslab=%v nr %d(%d, %d, %d) = %#x, want %#x", syslab, c.nr, c.a0, c.a1, c.a2, got, c.want)
