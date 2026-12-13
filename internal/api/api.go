@@ -9,6 +9,7 @@ import (
 	"log"
 	"net"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -186,14 +187,10 @@ func (s *Server) Reconcile(ctx context.Context, adopt bool) error {
 		s.mu.Unlock()
 		return err
 	}
-	live := map[string]bool{}
-	for _, id := range resp.SessionIds {
-		live[id] = true
-	}
 	now := time.Now()
 	for id, sess := range s.sessions {
 		sess.misses++
-		if live[id] {
+		if slices.Contains(resp.SessionIds, id) {
 			sess.misses = 0
 		}
 		if sess.misses >= 2 || now.After(sess.deadline) {
@@ -203,7 +200,7 @@ func (s *Server) Reconcile(ctx context.Context, adopt bool) error {
 		}
 	}
 	var orphans []string
-	for id := range live {
+	for _, id := range resp.SessionIds {
 		if _, ok := s.sessions[id]; !ok && adopt {
 			s.sessions[id] = session{deadline: now.Add(sessionTTL)} // the daemon enforces the real one
 		} else if !ok {
