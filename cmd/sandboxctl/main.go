@@ -8,6 +8,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"os/signal"
 	"strings"
@@ -40,23 +41,20 @@ func main() {
 	socket := flag.String("socket", "/run/shellcamp/shellcampd.sock", "shellcampd unix socket")
 	flag.Usage = func() { fmt.Fprintln(os.Stderr, usage) }
 	flag.Parse()
+	log.SetFlags(0)
+	log.SetPrefix("sandboxctl: ")
 	if flag.NArg() == 0 {
 		flag.Usage()
 		os.Exit(2)
 	}
 	conn, err := grpc.NewClient("unix:"+*socket, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
-		fatal(err)
+		log.Fatal(err)
 	}
 	defer conn.Close()
 	if err := run(pb.NewSandboxServiceClient(conn), flag.Arg(0), flag.Args()[1:]); err != nil {
-		fatal(err)
+		log.Fatal(err)
 	}
-}
-
-func fatal(err error) {
-	fmt.Fprintln(os.Stderr, "sandboxctl:", err)
-	os.Exit(1)
 }
 
 // show prints a response, or passes the error on.
@@ -128,7 +126,6 @@ func run(c pb.SandboxServiceClient, cmd string, args []string) error {
 		}
 		return err
 	}
-	// the image subcommand belongs to a separate change
 	return errors.New("unknown command " + cmd + "\n" + usage)
 }
 
