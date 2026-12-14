@@ -1,3 +1,4 @@
+.PHONY: proto build daemon api test test-native tools db-up db-down migrate-up migrate-down migrate-new db-psql
 .PHONY: proto build daemon test tools db-up db-down migrate-up migrate-down migrate-new db-psql seed
 
 # Needs buf, protoc-gen-go and protoc-gen-go-grpc on PATH (make tools).
@@ -11,9 +12,15 @@ build:
 daemon: build
 	bin/shellcampd -driver docker -socket $(XDG_RUNTIME_DIR)/shellcamp/shellcampd.sock
 
+api: build
+	bin/api -daemon-socket $(XDG_RUNTIME_DIR)/shellcamp/shellcampd.sock
+
 test:
 	go vet ./...
 	go test ./...
+
+test-native:
+	scripts/test-native.sh
 
 tools:
 	go install github.com/bufbuild/buf/cmd/buf@v1.75.0

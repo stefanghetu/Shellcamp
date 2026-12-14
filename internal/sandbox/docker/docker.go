@@ -22,15 +22,18 @@ const (
 )
 
 type Driver struct {
-	c *client.Client
+	c       *client.Client
+	network string
 }
 
-func New() (*Driver, error) {
+// New takes the docker network sandboxes join: "none" isolates them,
+// "bridge" gives them docker's NAT and DNS.
+func New(network string) (*Driver, error) {
 	c, err := client.New(client.FromEnv, client.WithAPIVersionNegotiation())
 	if err != nil {
 		return nil, err
 	}
-	return &Driver{c: c}, nil
+	return &Driver{c: c, network: network}, nil
 }
 
 func name(id string) string { return "shellcamp-s-" + id }
@@ -40,20 +43,20 @@ func (d *Driver) Create(ctx context.Context, s sandbox.Spec) error {
 		return errors.New("sandbox: memory, cpu and pids limits must be set") // docker reads 0 as unlimited
 	}
 	mem := int64(s.Limits.MemoryMB) << 20
-	pids := int64(s.Limits.Pids)
 	hc := &container.HostConfig{
-		NetworkMode: "none",
+		NetworkMode: container.NetworkMode(d.network),
 		Init:        new(true), // reaps orphans, sleep would leave zombies
 		SecurityOpt: []string{"no-new-privileges"},
 		Resources: container.Resources{
 			Memory:     mem,
 			MemorySwap: mem, // equal to Memory = no swap
 			NanoCPUs:   int64(s.Limits.CPUMillis) * 1e6,
-			PidsLimit:  &pids,
+			PidsLimit:  new(int64(s.Limits.Pids)),
 		},
 	}
 	if s.Profile == sandbox.ProfileSyslab {
-		hc.CapAdd = []string{"SYS_PTRACE"}
+		// shortcut: unconfined seccomp leaves netfilter reachable with NET_ADMIN, unlike native; fine for the dev fallback.
+		hc.CapAdd = []string{"SYS_PTRACE", "NET_ADMIN"}
 		hc.SecurityOpt = append(hc.SecurityOpt, "seccomp=unconfined")
 	}
 	// shortcut: TmpfsMB ignored, the writable layer is unbounded; fine for a dev fallback.

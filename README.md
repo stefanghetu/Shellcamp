@@ -49,8 +49,13 @@ Linux kernel >= 5.14 with cgroup v2 for the native runtime. Other platforms can 
 make tools   # buf, protoc-gen-go, protoc-gen-go-grpc
 make         # lint + generate Go code from proto/
 make test    # vet + tests (Docker tests need a running Docker and the alpine image)
+make test-native  # the native driver as root, in a privileged container (no sudo needed)
 make daemon  # build and run shellcampd on $XDG_RUNTIME_DIR/shellcamp/shellcampd.sock
 ```
+
+Sandboxes have no network by default. `bin/shellcampd -docker-network bridge` gives docker sandboxes internet through NAT (ping, apt, git); they can then also reach the host and the LAN, so keep it to dev machines.
+
+For a network lab: `docker build -t shellcamp-net images/net`, then `bin/api -image shellcamp-net -syslab`. syslab adds NET_ADMIN, so sessions can make links, addresses and routes in their own network namespace. The native driver blocks nftables for every profile: no firewall labs needed, and its kernel code has a record of escapes. `ip netns` also needs SYS_ADMIN, which only the native driver gives (docker has no user namespace to contain it).
 
 With the daemon running, drive it by hand:
 
@@ -61,11 +66,41 @@ sc check s1 '{"checks":[{"portListening":{"port":80}}]}'
 sc rm s1
 ```
 
+Browser terminal: `make api` next to the daemon, open http://localhost:8080, press Start. No login yet, every request is the same dev user.
+
+### Native driver
+
+Needs root. Images live under `-images` (default `/var/lib/shellcamp/images`), one unpacked rootfs per directory, owned by uid 100000 (root inside; host 100000-165535 maps to 0-65535). Make `alpine` from Docker (util-linux >= 2.39 and the `uidmap` package; tar complains about device nodes, fine as long as `bin/busybox` exists after):
+
+```
+sudo apt-get install -y uidmap
+grep -q '^root:100000:65536$' /etc/subuid || echo root:100000:65536 | sudo tee -a /etc/subuid /etc/subgid
+sudo install -d -o 100000 -g 100000 /var/lib/shellcamp/images/alpine
+c=$(docker create alpine)
+docker export $c | sudo unshare --map-users=0:100000:65536 --map-groups=0:100000:65536 \
+  --setuid 0 --setgid 0 tar -x -C /var/lib/shellcamp/images/alpine
+docker rm $c
+```
+
+Run it in a private mount namespace (`PrivateMounts=yes` under systemd) with `shellcamp-init` next to `shellcampd`:
+
+```
+make build
+sudo unshare -m --propagation private bin/shellcampd -driver native
+sudo bin/sandboxctl create s1 && sudo bin/sandboxctl attach s1
+```
+
+Each sandbox is born in cgroup v2 `/sys/fs/cgroup/shellcamp-sandboxes/s-<id>` (memory without swap, pids, cpu). The daemon must not sit in `shellcamp-sandboxes/` or above it in a cgroup it delegates: under systemd use `Delegate=yes` and a leaf of its own subtree (`DelegateSubgroup=`). On start it destroys leftovers of a crashed run. Shells run as root inside with Docker's default capabilities, `no_new_privs` and a seccomp filter denying mount, namespaces, ptrace, bpf, io_uring, keyrings, kexec and modules; the syslab profile keeps `SYS_ADMIN` and `SYS_PTRACE` and allows mount, namespaces and ptrace. Script checks are not there yet on native.
+
 ## Layout
 
 - `proto/`: the api <-> shellcampd contract and its generated Go code
 - `internal/sandbox/`: the `Driver` interface every runtime implements
+- `internal/sandbox/native/`: the native driver and shellcamp-init's agent
 - `internal/sandbox/docker/`: the Docker driver, the fallback runtime
 - `internal/sandbox/checks/`: lab step checks, shared by every driver
 - `internal/daemon/`: the gRPC server: sessions, scrollback, deadlines
-- `cmd/shellcampd/`, `cmd/sandboxctl/`: the daemon and its dev CLI
+- `internal/api/`: REST, the terminal WebSocket proxy, session policy
+- `web/player/`: the browser terminal page, embedded into api
+- `cmd/shellcampd/`, `cmd/sandboxctl/`, `cmd/shellcamp-init/`: the daemon, its dev CLI and the sandbox PID 1
+- `cmd/api/`: the api server

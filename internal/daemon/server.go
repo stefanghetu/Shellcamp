@@ -48,19 +48,68 @@ type Server struct {
 	d           sandbox.Driver
 	maxSessions int
 
-	createMu sync.Mutex // serializes Create and destroy
-	mu       sync.Mutex // guards sessions
+	starting chan struct{} // bounds driver starts in flight
+
+	mu       sync.Mutex // guards sessions, reserved, ids and closing
 	sessions map[string]*session
+	reserved int                // slots held by creates still in the driver
+	ids      map[string]*idLock // one Create or destroy per id at a time
+	closing  bool
+	creates  sync.WaitGroup // reserved slots, Close waits for them
 }
 
-func New(d sandbox.Driver, maxSessions int) *Server {
-	return &Server{d: d, maxSessions: maxSessions, sessions: map[string]*session{}}
+type idLock struct {
+	ch    chan struct{} // one slot, a channel so waiters can give up on ctx
+	users int           // holders and waiters, the entry goes when it drops to 0
+}
+
+func New(d sandbox.Driver, maxSessions, maxStarting int) *Server {
+	return &Server{d: d, maxSessions: maxSessions, starting: make(chan struct{}, max(1, maxStarting)),
+		sessions: map[string]*session{}, ids: map[string]*idLock{}}
+}
+
+// lock serializes work on one id and returns the unlock, or ctx's error.
+func (s *Server) lock(ctx context.Context, id string) (func(), error) {
+	s.mu.Lock()
+	l := s.ids[id]
+	if l == nil {
+		l = &idLock{ch: make(chan struct{}, 1)}
+		s.ids[id] = l
+	}
+	l.users++
+	s.mu.Unlock()
+	leave := func() {
+		s.mu.Lock()
+		if l.users--; l.users == 0 {
+			delete(s.ids, id)
+		}
+		s.mu.Unlock()
+	}
+	select {
+	case l.ch <- struct{}{}:
+		return func() { <-l.ch; leave() }, nil
+	case <-ctx.Done():
+		leave()
+		return nil, ctx.Err()
+	}
+}
+
+// Close refuses new creates and waits for those in flight, so a DestroyAll after it sees their sandboxes.
+// shortcut: no timeout of its own, relies on the driver honoring setupTimeout; add a ctx if a driver hangs.
+func (s *Server) Close() {
+	s.mu.Lock()
+	s.closing = true // every creates.Add happened under mu before this, so Wait cannot race an Add
+	s.mu.Unlock()
+	s.creates.Wait()
 }
 
 // grpcErr keeps driver details out of gRPC codes: missing things are NotFound, the rest Internal.
 func grpcErr(err error) error {
 	if errors.Is(err, sandbox.ErrNotFound) {
 		return status.Error(codes.NotFound, err.Error())
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return status.FromContextError(err).Err()
 	}
 	return status.Error(codes.Internal, err.Error())
 }
@@ -73,7 +122,7 @@ func (s *Server) DestroyAll(ctx context.Context) error {
 		return err
 	}
 	for _, id := range ids {
-		if err := s.destroy(ctx, id, pb.EndReason_END_REASON_DESTROYED); err != nil {
+		if err := s.destroy(ctx, id, pb.EndReason_END_REASON_DESTROYED, nil); err != nil {
 			return err
 		}
 	}
@@ -96,18 +145,45 @@ func (s *Server) Create(ctx context.Context, req *pb.CreateRequest) (*pb.CreateR
 		return nil, status.Error(codes.InvalidArgument, "need session_id matching ^[a-z0-9-]{1,64}$, memory, cpu and pids limits, a future deadline")
 	}
 
-	// shortcut: creates run one at a time, add a semaphore if the benchmark needs parallel starts.
-	s.createMu.Lock()
-	defer s.createMu.Unlock()
+	unlock, err := s.lock(ctx, req.SessionId)
+	if err != nil {
+		return nil, grpcErr(err)
+	}
+	defer unlock()
 	s.mu.Lock()
+	closing := s.closing
 	_, exists := s.sessions[req.SessionId]
-	full := len(s.sessions) >= s.maxSessions
+	full := len(s.sessions)+s.reserved >= s.maxSessions
+	if !closing && !exists && !full {
+		s.reserved++ // before the driver call, so a burst cannot overshoot maxSessions
+		s.creates.Add(1)
+	}
 	s.mu.Unlock()
+	if closing {
+		return nil, status.Error(codes.Unavailable, "shutting down")
+	}
 	if exists {
 		return &pb.CreateResponse{}, nil
 	}
 	if full {
 		return nil, status.Error(codes.ResourceExhausted, "session limit reached")
+	}
+	var sess *session
+	defer func() { // the slot turns into the session, or frees on failure
+		s.mu.Lock()
+		s.reserved--
+		if sess != nil {
+			s.sessions[req.SessionId] = sess
+		}
+		s.mu.Unlock()
+		s.creates.Done()
+	}()
+
+	select { // nothing exists yet, so a client hanging up here may cancel
+	case s.starting <- struct{}{}:
+		defer func() { <-s.starting }()
+	case <-ctx.Done():
+		return nil, grpcErr(ctx.Err())
 	}
 
 	spec := sandbox.Spec{
@@ -131,18 +207,15 @@ func (s *Server) Create(ctx context.Context, req *pb.CreateRequest) (*pb.CreateR
 		return nil, grpcErr(err)
 	}
 
-	sess := &session{term: term, out: newRing(scrollback), done: make(chan struct{}), gone: make(chan struct{})}
+	sess = &session{term: term, out: newRing(scrollback), done: make(chan struct{}), gone: make(chan struct{})}
 	go pump(sess)
 	sess.timer = time.AfterFunc(time.Until(spec.Deadline), func() {
 		ctx, cancel := context.WithTimeout(context.Background(), setupTimeout)
 		defer cancel()
-		if err := s.destroy(ctx, spec.ID, pb.EndReason_END_REASON_EXPIRED); err != nil {
+		if err := s.destroy(ctx, spec.ID, pb.EndReason_END_REASON_EXPIRED, sess); err != nil {
 			log.Printf("expire %s: %v", spec.ID, err)
 		}
 	})
-	s.mu.Lock()
-	s.sessions[spec.ID] = sess
-	s.mu.Unlock()
 	return &pb.CreateResponse{}, nil
 }
 
@@ -162,11 +235,20 @@ func pump(sess *session) {
 	sess.finish(end) // no-op when destroy got there first
 }
 
-func (s *Server) destroy(ctx context.Context, id string, reason pb.EndReason) error {
-	s.createMu.Lock()
-	defer s.createMu.Unlock()
+// destroy removes id's session and sandbox. A non-nil want limits it to that session:
+// a deadline timer that fired while a destroy held the id must spare a session re-created since.
+func (s *Server) destroy(ctx context.Context, id string, reason pb.EndReason, want *session) error {
+	unlock, err := s.lock(ctx, id) // after a Create of the same id, so the sandbox it made goes too
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	s.mu.Lock()
 	sess := s.sessions[id]
+	if want != nil && sess != want {
+		s.mu.Unlock()
+		return nil
+	}
 	delete(s.sessions, id)
 	s.mu.Unlock()
 	if sess != nil {
@@ -182,7 +264,7 @@ func (s *Server) Destroy(ctx context.Context, req *pb.DestroyRequest) (*pb.Destr
 	if !validID.MatchString(req.SessionId) {
 		return nil, status.Error(codes.InvalidArgument, "bad session_id")
 	}
-	if err := s.destroy(ctx, req.SessionId, pb.EndReason_END_REASON_DESTROYED); err != nil {
+	if err := s.destroy(ctx, req.SessionId, pb.EndReason_END_REASON_DESTROYED, nil); err != nil {
 		return nil, grpcErr(err)
 	}
 	return &pb.DestroyResponse{}, nil
