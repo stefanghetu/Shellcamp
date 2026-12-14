@@ -21,6 +21,8 @@ import (
 func main() {
 	addr := flag.String("addr", "127.0.0.1:8080", "HTTP listen address; loopback only until auth lands")
 	socket := flag.String("daemon-socket", filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "shellcamp/shellcampd.sock"), "shellcampd unix socket")
+	image := flag.String("image", "alpine", "image for every session")
+	syslab := flag.Bool("syslab", false, "syslab profile for every session: ptrace, mounts, namespaces, network admin")
 	flag.Parse()
 	conn, err := grpc.NewClient("unix:"+*socket, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
@@ -28,6 +30,10 @@ func main() {
 	}
 	defer conn.Close()
 	srv := api.New(pb.NewSandboxServiceClient(conn))
+	srv.Image = *image
+	if *syslab {
+		srv.Profile = pb.Profile_PROFILE_SYSLAB
+	}
 	// adopt before serving: a reconcile with no sessions would destroy every sandbox
 	if err := srv.Reconcile(context.Background(), true); err != nil {
 		log.Fatalf("adopt daemon sessions: %v", err)

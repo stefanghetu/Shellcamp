@@ -355,6 +355,16 @@ func seccompFilter(syslab bool) ([]bpf.RawInstruction, error) {
 	for _, nr := range deny {
 		prog = append(prog, bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: nr, SkipTrue: 1}, eperm)
 	}
+	// no firewall labs: nf_tables (CVE-2024-1086) stays out of reach even with NET_ADMIN
+	prog = append(prog,
+		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: unix.SYS_SOCKET, SkipTrue: 6},
+		bpf.LoadAbsolute{Off: 16, Size: 4}, // args[0], domain
+		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: unix.AF_NETLINK, SkipTrue: 3},
+		bpf.LoadAbsolute{Off: 32, Size: 4}, // args[2], protocol
+		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: unix.NETLINK_NETFILTER, SkipTrue: 1},
+		eperm,
+		bpf.RetConstant{Val: unix.SECCOMP_RET_ALLOW},
+	)
 	if !syslab {
 		prog = append(prog,
 			bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: unix.SYS_CLONE, SkipTrue: 3},
@@ -374,7 +384,7 @@ func seccompFilter(syslab bool) ([]bpf.RawInstruction, error) {
 func harden(syslab bool) error {
 	keep := dockerCaps
 	if syslab {
-		keep = append(slices.Clone(dockerCaps), unix.CAP_SYS_PTRACE, unix.CAP_SYS_ADMIN)
+		keep = append(slices.Clone(dockerCaps), unix.CAP_SYS_PTRACE, unix.CAP_SYS_ADMIN, unix.CAP_NET_ADMIN)
 	}
 	for c := 0; ; c++ {
 		if slices.Contains(keep, c) {

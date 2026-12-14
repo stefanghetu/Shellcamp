@@ -40,6 +40,10 @@ type ticket struct {
 }
 
 type Server struct {
+	// shortcut: one image and profile for every lab, read them from the labs table once it lands.
+	Image   string
+	Profile pb.Profile
+
 	daemon  pb.SandboxServiceClient
 	tickets sync.Map // value string -> ticket
 
@@ -49,7 +53,7 @@ type Server struct {
 }
 
 func New(daemon pb.SandboxServiceClient) *Server {
-	return &Server{daemon: daemon, sessions: map[string]session{}}
+	return &Server{Image: "alpine", daemon: daemon, sessions: map[string]session{}}
 }
 
 func (s *Server) Handler(index []byte) http.Handler {
@@ -88,7 +92,7 @@ func (s *Server) owned(id string) bool {
 	return ok && time.Now().Before(sess.deadline)
 }
 
-// shortcut: the lab id is ignored and every lab runs alpine, read image and limits from the labs table once it is wired.
+// shortcut: the lab id is ignored, read limits from the labs table once it is wired.
 func (s *Server) create(c *gin.Context) {
 	// shortcut: mu serializes creates across all users (one dev user today), move to a per-user lock or the DB partial unique index from the plan when real users land.
 	s.mu.Lock()
@@ -108,7 +112,8 @@ func (s *Server) create(c *gin.Context) {
 	defer cancel()
 	_, err := s.daemon.Create(ctx, &pb.CreateRequest{
 		SessionId: id,
-		Image:     "alpine",
+		Image:     s.Image,
+		Profile:   s.Profile,
 		Limits:    &pb.Limits{MemoryMb: 256, CpuMillis: 1000, Pids: 256},
 		Deadline:  timestamppb.New(deadline),
 	})
