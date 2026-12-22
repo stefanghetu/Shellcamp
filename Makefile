@@ -1,5 +1,4 @@
-.PHONY: proto build daemon api test test-native tools db-up db-down migrate-up migrate-down migrate-new db-psql
-.PHONY: proto build daemon test tools db-up db-down migrate-up migrate-down migrate-new db-psql seed
+.PHONY: proto build daemon api test test-native tools db-up db-down migrate-up migrate-down migrate-new db-psql seed sqlc
 
 # Needs buf, protoc-gen-go and protoc-gen-go-grpc on PATH (make tools).
 proto:
@@ -13,7 +12,7 @@ daemon: build
 	bin/shellcampd -driver docker -socket $(XDG_RUNTIME_DIR)/shellcamp/shellcampd.sock
 
 api: build
-	bin/api -daemon-socket $(XDG_RUNTIME_DIR)/shellcamp/shellcampd.sock
+	bin/api -db "$(DB_URL)" -daemon-socket $(XDG_RUNTIME_DIR)/shellcamp/shellcampd.sock
 
 test:
 	go vet ./...
@@ -27,6 +26,7 @@ tools:
 	go install google.golang.org/protobuf/cmd/protoc-gen-go@v1.36.12
 	go install google.golang.org/grpc/cmd/protoc-gen-go-grpc@v1.6.2
 	go install -tags postgres github.com/golang-migrate/migrate/v4/cmd/migrate@v4.18.1
+	go install github.com/sqlc-dev/sqlc/cmd/sqlc@v1.31.1
 
 DB_URL ?= postgres://shellcamp:shellcamp@localhost:5432/shellcamp?sslmode=disable
 
@@ -50,3 +50,6 @@ db-psql:
 
 seed:
 	docker exec -i shellcamp-db psql -U shellcamp -d shellcamp -v ON_ERROR_STOP=1 < seed/seed.sql
+
+sqlc:
+	sqlc generate
