@@ -39,7 +39,7 @@ startBtn.onclick = async () => {
   say('starting...');
   try {
     const r = await fetch('/api/v1/labs/demo/sessions', {method: 'POST'});
-    if (!r.ok) throw new Error((await r.json()).error);
+    if (!r.ok) throw new Error((await r.json()).error.message);
     sid = (await r.json()).id;
   } catch (e) {
     return finish('start failed: ' + e.message);
