@@ -339,13 +339,17 @@ func TestCreatePlaceholder(t *testing.T) {
 	}
 }
 
-// TestNative creates a real sandbox. Needs root and an image owned by uid
-// 100000 at $SHELLCAMP_IMAGES/alpine (default /var/lib/shellcamp/images), see README.
-func TestNative(t *testing.T) {
+var testLimits = sandbox.Limits{MemoryMB: 64, CPUMillis: 500, Pids: 64, TmpfsMB: 16}
+
+// newNative returns a driver of the test's own and fails the test if it leaves
+// a mount, a cgroup (so a process) or a state dir entry. Needs root and an
+// image owned by uid 100000 at $SHELLCAMP_IMAGES/alpine (default
+// /var/lib/shellcamp/images), see README.
+func newNative(t *testing.T) (d *Driver, images, state, exe string) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root")
 	}
-	images := os.Getenv("SHELLCAMP_IMAGES")
+	images = os.Getenv("SHELLCAMP_IMAGES")
 	if images == "" {
 		images = "/var/lib/shellcamp/images"
 	}
@@ -357,16 +361,19 @@ func TestNative(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("SHELLCAMP_TEST_INIT", "1") // inherited by init, see TestMain
-	state, err := os.MkdirTemp("", "shellcamp-native")
+	state, err = os.MkdirTemp("", "shellcamp-native")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
+		if mounts, err := os.ReadFile("/proc/self/mountinfo"); err != nil || strings.Contains(string(mounts), state) {
+			t.Errorf("mounts left under %s, %v", state, err)
+		}
 		if err := os.Remove(state); err != nil { // not RemoveAll: leftovers must fail the test
 			t.Error(err)
 		}
 	})
-	d, err := New(images, state, exe)
+	d, err = New(images, state, exe)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,10 +385,16 @@ func TestNative(t *testing.T) {
 			t.Error(err)
 		}
 	})
+	return d, images, state, exe
+}
+
+// TestNative drives a real sandbox through its whole life.
+func TestNative(t *testing.T) {
+	d, images, state, exe := newNative(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	id := "test-native"
-	spec := sandbox.Spec{ID: id, Image: "alpine", Limits: sandbox.Limits{MemoryMB: 64, CPUMillis: 500, Pids: 64, TmpfsMB: 16}}
+	spec := sandbox.Spec{ID: id, Image: "alpine", Limits: testLimits}
 	if err := d.Create(ctx, sandbox.Spec{ID: id, Image: "alpine"}); err == nil {
 		t.Fatal("Create without limits succeeded")
 	}
@@ -530,12 +543,48 @@ kill -ALRM 1; sleep 1; echo alive-$((3*3))
 	if _, err := d.Spawn(ctx, id, 80, 24); !errors.Is(err, sandbox.ErrNotFound) {
 		t.Fatalf("Spawn after Destroy = %v", err)
 	}
-	mounts, err := os.ReadFile("/proc/self/mountinfo")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(string(mounts), state) {
-		t.Fatalf("mounts left under %s", state)
+}
+
+// TestNativeEscape looks, as root inside, for what each layer must hide or refuse.
+func TestNativeEscape(t *testing.T) {
+	d, _, state, _ := newNative(t)
+	for name, profile := range map[string]sandbox.Profile{"default": sandbox.ProfileDefault, "syslab": sandbox.ProfileSyslab} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			if err := d.Create(ctx, sandbox.Spec{ID: name, Image: "alpine", Limits: testLimits, Profile: profile}); err != nil {
+				t.Fatal(err)
+			}
+			defer d.Destroy(context.Background(), name)
+			// a line of output is a hole
+			_, out, err := d.RunScript(ctx, name, `
+[ "$(tr -s ' ' </proc/self/uid_map)" = " 0 100000 65536" ] || echo "uid map: $(cat /proc/self/uid_map)"
+[ "$(cat /proc/self/cgroup)" = 0::/ ] || echo "cgroup path: $(cat /proc/self/cgroup)"
+[ "$(tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' ')" = lo ] || echo "network: $(cat /proc/net/dev)"
+[ $(ls -d /proc/[0-9]* | wc -l) -lt 9 ] || echo host processes
+[ -e `+state+` ] && echo host files
+for f in /proc/sysrq-trigger /proc/sys/kernel/core_pattern /proc/sys/vm/drop_caches; do (: >>$f) 2>/dev/null && echo opens $f for writing; done
+[ -s /proc/kcore ] && echo reads kcore
+mknod /root/disk b 8 0 2>/dev/null && echo device node
+if mount -t cgroup2 c /mnt 2>/dev/null; then echo max 2>/dev/null >/mnt/memory.max && echo raised its limit; mkdir /mnt/x 2>/dev/null && echo made a cgroup
+elif [ `+name+` = syslab ]; then echo cannot mount; fi
+[ `+name+` = default ] && dd if=/proc/1/mem bs=1 count=1 2>&1 | grep -qv denied && echo init memory
+true`)
+			if len(out) != 0 || err != nil {
+				t.Errorf("%v\n%s", err, out)
+			}
+			// a shell that takes over init (syslab has ptrace) must stay under the filter
+			b, _ := d.box(name)
+			threads, _ := filepath.Glob(fmt.Sprintf("/proc/%d/task/*/status", b.cmd.Process.Pid))
+			for _, f := range threads {
+				if s, err := os.ReadFile(f); err != nil || !strings.Contains(string(s), "Seccomp:\t2") {
+					t.Errorf("%s has no seccomp filter, %v", f, err)
+				}
+			}
+			if len(threads) == 0 {
+				t.Error("init has no threads")
+			}
+		})
 	}
 }
 

@@ -377,10 +377,11 @@ func seccompFilter(syslab bool) ([]bpf.RawInstruction, error) {
 }
 
 // harden confines the calling thread and what it forks: Docker's capability
-// bounding set, no_new_privs and the seccomp filter. All three are per
-// thread, so the caller locks its OS thread and spawns shells from it.
+// bounding set, no_new_privs and the seccomp filter. Caps are per thread, so
+// the caller locks its OS thread and spawns shells from it.
 // init's other threads keep full caps: dropping a thread's permitted set
-// would let the shells, with the same caps, ptrace it through /proc.
+// would let the shells, with the same caps, ptrace it through /proc. The
+// filter goes on all of them, because syslab's ptrace reaches init.
 func harden(syslab bool) error {
 	keep := dockerCaps
 	if syslab {
@@ -420,8 +421,9 @@ func harden(syslab bool) error {
 		f[i] = unix.SockFilter{Code: r.Op, Jt: r.Jt, Jf: r.Jf, K: r.K}
 	}
 	prog := unix.SockFprog{Len: uint16(len(f)), Filter: &f[0]}
-	if _, _, errno := unix.Syscall(unix.SYS_PRCTL, unix.PR_SET_SECCOMP, unix.SECCOMP_MODE_FILTER, uintptr(unsafe.Pointer(&prog))); errno != 0 {
-		return fmt.Errorf("seccomp: %w", errno)
+	// a positive return is a thread that could not be synced
+	if r, _, errno := unix.Syscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER, unix.SECCOMP_FILTER_FLAG_TSYNC, uintptr(unsafe.Pointer(&prog))); errno != 0 || r != 0 {
+		return fmt.Errorf("seccomp: thread %d: %w", r, errno)
 	}
 	return nil
 }
