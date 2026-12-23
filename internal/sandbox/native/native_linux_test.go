@@ -587,6 +587,8 @@ func TestNativeEscape(t *testing.T) {
 for f in /proc/sysrq-trigger /proc/sys/kernel/core_pattern /proc/sys/vm/drop_caches; do (: >>$f) 2>/dev/null && echo opens $f for writing; done
 [ -s /proc/kcore ] && echo reads kcore
 mknod /root/disk b 8 0 2>/dev/null && echo device node
+dd if=/dev/zero of=/root/big bs=1M count=20 2>/dev/null && echo 20 MB on a 16 MB disk
+rm /root/big
 if mount -t cgroup2 c /mnt 2>/dev/null; then echo max 2>/dev/null >/mnt/memory.max && echo raised its limit; mkdir /mnt/x 2>/dev/null && echo made a cgroup
 elif [ `+name+` = syslab ]; then echo cannot mount; fi
 [ `+name+` = default ] && dd if=/proc/1/mem bs=1 count=1 2>&1 | grep -qv denied && echo init memory
