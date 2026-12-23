@@ -1,4 +1,4 @@
-// package player embeds the browser terminal and the page that lists live sessions.
+// package player embeds the terminal and live sessions pages.
 package player
 
 import _ "embed"

@@ -1,7 +1,6 @@
 //go:build amd64 || arm64
 
-// package native is the custom runtime: namespaces and an overlay root,
-// with shellcamp-init as PID 1 and agent inside each sandbox.
+// package native is the custom runtime: namespaces and an overlay root, with shellcamp-init as PID 1 in each sandbox.
 package native
 
 import (
@@ -30,8 +29,8 @@ const (
 	hostID         = 100000 // root inside every sandbox, like docker userns-remap
 	idCount        = 65536
 	defaultTmpfsMB = 256
-	maxMsg         = 128     // agent messages are untrusted, a longer one ends the connection
-	maxCmdline     = 4 << 10 // per process: argv can be megabytes, shared by every fork
+	maxMsg         = 128     // untrusted: a longer message ends the connection
+	maxCmdline     = 4 << 10 // per process: argv can be megabytes
 	controllers    = "+cpu +memory +pids"
 )
 
@@ -42,13 +41,12 @@ var (
 
 type Driver struct {
 	images, state, init string
-	parent              string   // this driver's cgroup v2 dir, sandboxes go in s-<id>
-	boxes               sync.Map // id -> *box
+	parent              string // cgroup v2 dir; sandboxes go in s-<id>
+	boxes               sync.Map
 }
 
-// New takes the image root, a directory for per-sandbox mounts, the
-// shellcamp-init binary and the cgroup v2 dir its own cgroup goes in, which
-// must hold no processes unless it is the root.
+// New takes the image root, state dir, init binary and the cgroup v2 dir for its own,
+// which must hold no processes unless it is the root.
 func New(images, state, init, cgroup string) (*Driver, error) {
 	if os.Geteuid() != 0 {
 		return nil, errors.New("native driver needs root")
@@ -56,14 +54,12 @@ func New(images, state, init, cgroup string) (*Driver, error) {
 	if _, err := os.Stat(init); err != nil {
 		return nil, err
 	}
-	// init runs as the sandbox's root (host 100000, see Credential in start)
-	// and chdirs into its root by path after the clone: group 100000 passes
+	// init runs as host 100000 and chdirs by path, so that group must traverse state.
 	if err := errors.Join(os.MkdirAll(state, 0o710), os.Chown(state, 0, hostID), os.Chmod(state, 0o710)); err != nil {
 		return nil, err
 	}
-	// one cgroup per state dir: New destroys what it finds there, so another
-	// driver (a second daemon, the root test) must never share it.
-	// shortcut: two state dirs with the same base name share it, pass the cgroup in if that ever happens.
+	// one cgroup per state dir: New destroys what it finds there, so no two drivers may share one.
+	// shortcut: state dirs with one base name share a cgroup; pass the cgroup in if that happens.
 	name := "shellcamp-" + strings.TrimPrefix(filepath.Base(state), "shellcamp-")
 	if !validName.MatchString(name) {
 		return nil, fmt.Errorf("native: state dir %s does not make a cgroup name", state)
@@ -72,8 +68,7 @@ func New(images, state, init, cgroup string) (*Driver, error) {
 	if err := os.MkdirAll(d.parent, 0o755); err != nil {
 		return nil, err
 	}
-	// controllers down to the driver's cgroup; the daemon must not live in
-	// a cgroup that enables them (no internal processes), see README
+	// enable controllers; the daemon must not live in a cgroup that enables them (see README).
 	for _, p := range []string{filepath.Dir(d.parent), d.parent} {
 		if err := os.WriteFile(filepath.Join(p, "cgroup.subtree_control"), []byte(controllers), 0o644); err != nil {
 			return nil, err
@@ -149,8 +144,6 @@ func (d *Driver) rootfs(image string) (string, error) {
 	return dir, nil
 }
 
-// start makes the cgroup, mounts the overlay root and clones shellcamp-init
-// into new namespaces inside that cgroup.
 func (d *Driver) start(ctx context.Context, lower string, s sandbox.Spec) (*box, error) {
 	cgPath := d.cgroup(s.ID)
 	if err := os.Mkdir(cgPath, 0o755); err != nil {
@@ -159,14 +152,14 @@ func (d *Driver) start(ctx context.Context, lower string, s sandbox.Spec) (*box,
 	for _, kv := range [][2]string{
 		{"memory.max", strconv.FormatUint(uint64(s.Limits.MemoryMB)<<20, 10)},
 		{"memory.swap.max", "0"},
-		{"memory.oom.group", "1"}, // an OOM ends the whole sandbox, not a random process in it
+		{"memory.oom.group", "1"}, // an OOM ends the whole sandbox, not one process
 		{"pids.max", strconv.FormatUint(uint64(s.Limits.Pids), 10)},
 		{"cpu.max", fmt.Sprintf("%d 100000", max(uint64(s.Limits.CPUMillis)*100, 1000))}, // the kernel rejects a quota under 1 ms
 	} {
 		p := filepath.Join(cgPath, kv[0])
 		if kv[0] == "memory.swap.max" {
 			// missing without swap accounting; stat because an O_CREAT write there fails with EACCES, not ENOENT.
-			// shortcut: with swap but swapaccount=0 a sandbox can swap past memory.max, refuse to start then if it matters.
+			// shortcut: swap with swapaccount=0 lets a sandbox swap past memory.max; refuse to start if that matters.
 			if _, err := os.Stat(p); errors.Is(err, fs.ErrNotExist) {
 				continue
 			}
@@ -226,9 +219,8 @@ func (d *Driver) start(ctx context.Context, lower string, s sandbox.Spec) (*box,
 	}
 	defer bin.Close()
 
-	// init gets fd 3 = control socket, 4 = its binary. The binary goes by fd
-	// because the sandbox's root may not traverse its host path. The root goes
-	// by path: an fd opened before the clone points into the old mount namespace.
+	// fd 3 = control socket, 4 = binary (root may not traverse its host path).
+	// The root goes by path: an fd from before the clone is in the old mount namespace
 	var args []string
 	if s.Profile == sandbox.ProfileSyslab {
 		args = []string{"syslab"}
@@ -265,7 +257,7 @@ func (d *Driver) Destroy(ctx context.Context, id string) error {
 		return nil // never created
 	}
 	b, _ := d.box(id)
-	// a cancelled caller must not leave half of it; on an error it stays listed, so a later Destroy retries
+	// a cancelled caller must not leave half a sandbox; on error it stays listed for a retry.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
 	err := d.teardown(ctx, id, b)
@@ -275,8 +267,7 @@ func (d *Driver) Destroy(ctx context.Context, id string) error {
 	return err
 }
 
-// teardown kills the cgroup, waits for it to empty, undoes start's mounts,
-// then removes the cgroup. b is nil for leftovers; missing parts are fine.
+// teardown undoes start. b is nil for leftovers; missing parts are fine.
 func (d *Driver) teardown(ctx context.Context, id string, b *box) error {
 	cg := d.cgroup(id)
 	err := os.WriteFile(filepath.Join(cg, "cgroup.kill"), []byte("1"), 0o644)
@@ -296,7 +287,7 @@ func (d *Driver) teardown(ctx context.Context, id string, b *box) error {
 		err = nil // no cgroup, nothing to kill
 	}
 	if b != nil {
-		b.kill() // reaps init
+		b.kill()
 	}
 	if err != nil {
 		return err
@@ -331,7 +322,7 @@ func (d *Driver) box(id string) (*box, error) {
 	return nil, sandbox.ErrNotFound
 }
 
-// Every check but RunScript reads the sandbox from outside: nothing here runs inside it.
+// Everything but RunScript reads the sandbox from outside it.
 
 func (d *Driver) Stats(ctx context.Context, id string) (sandbox.Stats, error) {
 	b, err := d.box(id)
@@ -369,10 +360,8 @@ func (d *Driver) ReadFile(ctx context.Context, id, path string) ([]byte, error) 
 	return readIn(filepath.Join(d.state, id, "root"), path)
 }
 
-// readIn reads path as if root were /: symlinks and .. cannot leave root.
-// Mounts made inside the sandbox (proc, dev) are not seen, only its overlay.
-// What exists but is no regular file reads as empty, as on docker. Paths the
-// user can break (a file as a parent, a symlink loop) are missing, not errors.
+// readIn reads path as if root were /: links and .. cannot leave root.
+// Non-regular files read as empty, as on docker; broken paths are missing.
 func readIn(root, path string) ([]byte, error) {
 	dir, err := unix.Open(root, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -404,8 +393,7 @@ func readIn(root, path string) ([]byte, error) {
 	return io.ReadAll(io.LimitReader(f, sandbox.MaxFile))
 }
 
-// Processes lists the sandbox's processes with host pids, without init:
-// checks must not see the agent, like the docker driver hides its keep-alive.
+// Processes lists host pids minus init: checks must not see it, as docker hides its keep-alive.
 func (d *Driver) Processes(ctx context.Context, id string) ([]sandbox.Process, error) {
 	b, err := d.box(id)
 	if err != nil {
@@ -435,7 +423,6 @@ func (d *Driver) Processes(ctx context.Context, id string) ([]sandbox.Process, e
 	return out, nil
 }
 
-// ListeningPorts reads the sockets of init's network namespace.
 func (d *Driver) ListeningPorts(ctx context.Context, id string) ([]uint16, error) {
 	b, err := d.box(id)
 	if err != nil {

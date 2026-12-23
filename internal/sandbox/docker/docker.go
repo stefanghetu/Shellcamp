@@ -1,5 +1,5 @@
-// package docker is the fallback Driver, backed by the Docker API. For
-// development and non-Linux hosts, so checks done through exec are accepted.
+// package docker is the fallback Driver, backed by the Docker API.
+// For dev and non-Linux hosts, where checks run through exec.
 package docker
 
 import (
@@ -47,24 +47,24 @@ func (d *Driver) Create(ctx context.Context, s sandbox.Spec) error {
 		},
 	}
 	if s.Profile == sandbox.ProfileSyslab {
-		// shortcut: unconfined seccomp leaves netfilter reachable with NET_ADMIN, unlike native; fine for the dev fallback.
+		// shortcut: no seccomp, so NET_ADMIN reaches netfilter, unlike native; fine for development.
 		hc.CapAdd = []string{"SYS_PTRACE", "NET_ADMIN"}
 		hc.SecurityOpt = append(hc.SecurityOpt, "seccomp=unconfined")
 	}
-	// shortcut: TmpfsMB ignored, the writable layer is unbounded; fine for a dev fallback.
+	// shortcut: TmpfsMB ignored, the writable layer is unbounded; fine for development.
 	_, err := d.c.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: name(s.ID),
 		Config: &container.Config{
 			Image:      s.Image,
-			WorkingDir: "/root", // where a login would start; exec starts here too
+			WorkingDir: "/root", // where a login starts; exec too
 			Hostname:   "shellcamp",
-			Cmd:        []string{"sleep", "infinity"}, // shells come through exec
+			Cmd:        []string{"sleep", "infinity"}, // shells come via exec
 			Labels:     map[string]string{label: s.ID},
 		},
 		HostConfig: hc,
 	})
-	if err != nil && !errdefs.IsConflict(err) { // conflict = already created, Create is idempotent
-		return notFound(err) // missing image
+	if err != nil && !errdefs.IsConflict(err) { // conflict means already created; Create is idempotent
+		return notFound(err)
 	}
 	if _, err = d.c.ContainerStart(ctx, name(s.ID), client.ContainerStartOptions{}); err != nil {
 		d.Destroy(context.WithoutCancel(ctx), s.ID)
@@ -82,7 +82,7 @@ func (d *Driver) Destroy(ctx context.Context, id string) error {
 
 func (d *Driver) List(ctx context.Context) ([]string, error) {
 	res, err := d.c.ContainerList(ctx, client.ContainerListOptions{
-		All:     true, // stopped ones too, so they get cleaned
+		All:     true, // stopped ones too, for cleanup
 		Filters: make(client.Filters).Add("label", label),
 	})
 	if err != nil {
@@ -114,7 +114,7 @@ func (d *Driver) Stats(ctx context.Context, id string) (sandbox.Stats, error) {
 
 func notFound(err error) error {
 	if errdefs.IsNotFound(err) {
-		return fmt.Errorf("%w: %v", sandbox.ErrNotFound, err) // keep docker's detail, e.g. which image
+		return fmt.Errorf("%w: %v", sandbox.ErrNotFound, err) // keeps docker's detail
 	}
 	return err
 }

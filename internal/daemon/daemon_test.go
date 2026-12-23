@@ -41,7 +41,7 @@ func TestRing(t *testing.T) {
 	}
 }
 
-// setup serves a Server on a socket and creates the given sessions.
+// setup serves a Server on a socket with the given sessions.
 func setup(t *testing.T, maxSessions, maxStarting int, ids ...string) (*Server, *fake.Driver, pb.SandboxServiceClient) {
 	d := &fake.Driver{}
 	srv := New(d, maxSessions, maxStarting)
@@ -52,7 +52,7 @@ func setup(t *testing.T, maxSessions, maxStarting int, ids ...string) (*Server, 
 	gs := grpc.NewServer()
 	pb.RegisterSandboxServiceServer(gs, srv)
 	go gs.Serve(lis)
-	t.Cleanup(func() { go gs.Stop() }) // waits for creates, and a failed test leaves them hanging
+	t.Cleanup(func() { go gs.Stop() }) // not waited for: a failed test leaves creates hanging
 	conn, err := grpc.NewClient("unix:"+lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		t.Fatal(err)
@@ -64,7 +64,7 @@ func setup(t *testing.T, maxSessions, maxStarting int, ids ...string) (*Server, 
 			t.Fatal(err)
 		}
 	}
-	d.In, d.Out = make(chan struct{}, 100), make(chan struct{}) // the next ones wait for close(d.Out)
+	d.In, d.Out = make(chan struct{}, 100), make(chan struct{}) // later creates wait for close(d.Out)
 	return srv, d, c
 }
 
@@ -86,7 +86,7 @@ func attach(t *testing.T, c pb.SandboxServiceClient, mode pb.AttachMode) (st pb.
 	return st, func(s string) { st.Send(&pb.AttachRequest{Msg: &pb.AttachRequest_Data{Data: []byte(s)}}) }
 }
 
-// ends reads a terminal to its end and compares all of it.
+// ends reads a terminal to its end and compares it.
 func ends(t *testing.T, st pb.SandboxService_AttachClient, output string, reason pb.EndReason, code int32) {
 	t.Helper()
 	var got string
@@ -123,7 +123,7 @@ func TestAttach(t *testing.T) {
 	rw.Recv() // it is in the scrollback now
 	ro, evil := attach(t, c, pb.AttachMode_ATTACH_MODE_RO)
 	evil("evil")
-	time.Sleep(100 * time.Millisecond) // for it to land, if it is wrongly forwarded
+	time.Sleep(100 * time.Millisecond) // lets a wrongly forwarded write land
 	typ("new")
 	typ("exit")
 	ends(t, ro, "old new", pb.EndReason_END_REASON_EXIT, 3)
@@ -142,7 +142,7 @@ func TestDeadline(t *testing.T) {
 	eventually(t, func() bool { return d.Has() })
 }
 
-// create starts n creates, s1 the first, and returns their status codes.
+// create starts n creates, s1 first, and returns their codes.
 func create(t *testing.T, c pb.SandboxServiceClient, n int) chan codes.Code {
 	got := make(chan codes.Code, n)
 	for i := range n {
@@ -154,7 +154,7 @@ func create(t *testing.T, c pb.SandboxServiceClient, n int) chan codes.Code {
 	return got
 }
 
-// settled fails unless n sessions and n sandboxes exist and no slot or id lock is held.
+// settled fails unless n sessions and sandboxes exist and no lock is held.
 func settled(t *testing.T, srv *Server, d *fake.Driver, n int) {
 	t.Helper()
 	srv.mu.Lock()
@@ -177,12 +177,12 @@ func TestCreate(t *testing.T) {
 		}
 	}
 	burst := create(t, c, 20)
-	for range 15 { // refused while the others are still starting
+	for range 15 { // refused while others still start
 		if code := <-burst; code != codes.ResourceExhausted {
 			t.Fatal(code)
 		}
 	}
-	time.Sleep(50 * time.Millisecond) // a fourth start would show up here
+	time.Sleep(50 * time.Millisecond) // a fourth start would show here
 	if len(d.In) != 3 {
 		t.Fatalf("%d starts at once, want 3", len(d.In))
 	}
@@ -224,13 +224,13 @@ func TestExpireSparesRecreated(t *testing.T) {
 	if _, err := c.Create(t.Context(), req("s1", 200*time.Millisecond)); err != nil {
 		t.Fatal(err)
 	}
-	unlock, err := srv.lock(t.Context(), "s1") // a destroy holding the id while the deadline passes
+	unlock, err := srv.lock(t.Context(), "s1") // a destroy holds the id while the deadline passes
 	if err != nil {
 		t.Fatal(err)
 	}
 	users := func() int { srv.mu.Lock(); defer srv.mu.Unlock(); return cmp.Or(srv.ids["s1"], &idLock{}).users }
 	eventually(t, func() bool { return users() == 2 }) // the fired timer waits for the id
-	// the destroy drops the old one and a Create re-makes s1, all before the timer gets the id
+	// destroy drops the old s1, a Create re-makes it, all before the timer gets the id
 	fresh := &session{}
 	srv.mu.Lock()
 	srv.sessions["s1"] = fresh

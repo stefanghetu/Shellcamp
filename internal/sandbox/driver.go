@@ -1,5 +1,4 @@
-// package sandbox is the runtime contract shellcampd drives. The native
-// driver and the docker fallback both implement Driver.
+// package sandbox is the runtime contract shellcampd drives, implemented by native and docker.
 package sandbox
 
 import (
@@ -19,10 +18,10 @@ const (
 )
 
 type Limits struct {
-	MemoryMB  uint32 // no swap on top
+	MemoryMB  uint32 // no swap
 	CPUMillis uint32 // 1000 = one CPU
 	Pids      uint32
-	TmpfsMB   uint32 // writable layer size
+	TmpfsMB   uint32 // writable layer, MB
 }
 
 type Spec struct {
@@ -31,7 +30,7 @@ type Spec struct {
 	Base     []string // images below Image, nearest first
 	Limits   Limits
 	Profile  Profile
-	Deadline time.Time // absolute, the daemon destroys the sandbox at it, usually something big
+	Deadline time.Time // absolute; the daemon destroys the sandbox then
 }
 
 type Stats struct {
@@ -53,8 +52,7 @@ type Process struct {
 	Cmdline string // argv joined by spaces
 }
 
-// Driver holds no session state: scrollback and deadlines live in the daemon,
-// which also runs one Create or Destroy of an id at a time.
+// Driver holds no session state; the daemon serializes Create and Destroy per id.
 type Driver interface {
 	Create(ctx context.Context, spec Spec) error
 	// Destroy is idempotent: an unknown id is not an error.
@@ -63,23 +61,22 @@ type Driver interface {
 	Stats(ctx context.Context, id string) (Stats, error)
 	Spawn(ctx context.Context, id string, cols, rows uint32) (Terminal, error)
 
-	// Check primitives. ReadFile resolves path inside the sandbox root and
-	// returns an error wrapping fs.ErrNotExist when it is missing.
+	// ReadFile resolves path inside the sandbox root.
+	// A missing file returns an error wrapping fs.ErrNotExist.
 	ReadFile(ctx context.Context, id, path string) ([]byte, error)
 	Processes(ctx context.Context, id string) ([]Process, error)
 	ListeningPorts(ctx context.Context, id string) ([]uint16, error)
-	// RunScript runs inside the sandbox, so its result is untrusted. that could be something like a fork bomb
+	// RunScript's result is untrusted: the script runs inside and may be hostile.
 	RunScript(ctx context.Context, id, source string) (exitCode int, output []byte, err error)
 }
 
-// What a driver returns at most of a file and of a script's output.
+// Caps on file and script output.
 const (
 	MaxFile   = 1 << 20
 	MaxOutput = 64 << 10
 )
 
-// ReadOutput reads all of a script's output and keeps the start: a script that
-// is not read to its end blocks on a full pipe.
+// ReadOutput keeps the first MaxOutput bytes and drains the rest, or the script blocks.
 func ReadOutput(r io.Reader) ([]byte, error) {
 	out, err := io.ReadAll(io.LimitReader(r, MaxOutput))
 	if err == nil {

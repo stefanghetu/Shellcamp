@@ -32,13 +32,13 @@ func main() {
 	syslab := flag.Bool("syslab", false, "syslab profile for every session: ptrace, mounts, namespaces, network admin")
 	devUser := flag.String("dev-user", "", "until auth lands: every request is this user, needs a loopback -addr; without it the session routes answer 401")
 	flag.Parse()
-	// one pool for the whole api, pgx keeps a few connections open and reuses them
+	// one pool for the whole api; pgx reuses a few open connections
 	pool, err := pgxpool.New(context.Background(), *dbURL)
 	if err != nil {
 		log.Fatal(err)
 	}
 	defer pool.Close()
-	// New does not connect yet, Wrap pings, so a wrong url fails at start and not on the first request
+	// New does not connect; Wrap pings, so a wrong url fails at start
 	gdb, err := db.Wrap(pool)
 	if err != nil {
 		log.Fatalf("connect to postgres: %v", err)
@@ -48,7 +48,7 @@ func main() {
 		log.Fatal(err)
 	}
 	defer conn.Close()
-	// shortcut: everyone is -dev-user, or nobody without it; read the actor from the auth middleware in who once it lands.
+	// shortcut: everyone is -dev-user, or nobody; read the actor in who from auth middleware.
 	var dev session.Actor
 	if *devUser != "" {
 		if a, err := netip.ParseAddrPort(*addr); err != nil || !a.Addr().IsLoopback() {

@@ -17,9 +17,8 @@ import (
 	"github.com/ursus161/shellcamp/internal/db"
 )
 
-// New makes an empty database and drops it after the test. It needs
-// TEST_DB_URL, a postgres url that may create databases (make db-up has one);
-// the test is skipped without it, except in CI.
+// New makes a database, dropped after the test. Needs TEST_DB_URL with create rights;
+// skipped without it, except in CI.
 func New(t testing.TB) *gorm.DB {
 	t.Helper()
 	base := os.Getenv("TEST_DB_URL")

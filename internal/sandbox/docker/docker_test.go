@@ -16,8 +16,8 @@ import (
 	"github.com/ursus161/shellcamp/internal/sandbox"
 )
 
-// start creates a sandbox for the test and removes it after. Skips without docker.
-// The tests need the alpine image.
+// start creates a sandbox and removes it after; skips without docker.
+// Tests need the alpine image.
 func start(t *testing.T, profile sandbox.Profile, memMB uint32, network string) (*Driver, context.Context, string) {
 	d, err := New(network)
 	if err != nil {
@@ -105,7 +105,7 @@ func TestDriver(t *testing.T) {
 	}
 }
 
-// TestDriverEdges covers a script with large output and how OOM is reported.
+// TestDriverEdges covers large script output and OOM reporting.
 func TestDriverEdges(t *testing.T) {
 	d, ctx, id := start(t, sandbox.ProfileDefault, 64, "none")
 
@@ -150,7 +150,7 @@ func TestDriverEdges(t *testing.T) {
 	}
 }
 
-// TestSyslab checks the profile adds SYS_PTRACE, never SYS_ADMIN, and turns seccomp off.
+// TestSyslab checks SYS_PTRACE is added, SYS_ADMIN is not, and seccomp is off.
 func TestSyslab(t *testing.T) {
 	d, ctx, id := start(t, sandbox.ProfileSyslab, 64, "none")
 
@@ -164,7 +164,6 @@ func TestSyslab(t *testing.T) {
 	if capEff&netAdmin == 0 || capEff&sysPtrace == 0 || capEff&sysAdmin != 0 || !strings.Contains(string(out), "Seccomp:\t0") {
 		t.Fatalf("syslab caps/seccomp wrong:\n%s", out)
 	}
-	// what a network lab does: its own links and routes
 	if code, out, err := d.RunScript(ctx, id, "ip link add v0 type veth peer name v1 && ip addr add 10.9.0.1/24 dev v0 && ip link set v0 up"); err != nil || code != 0 {
 		t.Fatalf("syslab network admin: %d %v %s", code, err, out)
 	}

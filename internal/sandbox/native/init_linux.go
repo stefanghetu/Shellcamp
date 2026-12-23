@@ -21,8 +21,8 @@ import (
 const ctlFD = 3
 
 var (
-	// masked hides host details; files get /dev/null, dirs an empty read-only tmpfs.
-	// shortcut: syslab root keeps SYS_ADMIN and umount, so it can unmount these; lock them in a child mount namespace if syslab must not see them.
+	// masked hides host details: files get /dev/null, dirs an empty tmpfs.
+	// shortcut: syslab root can umount these; a child mount namespace would stop it.
 	masked = []string{
 		"proc/acpi", "proc/asound", "proc/interrupts", "proc/kcore", "proc/keys",
 		"proc/latency_stats", "proc/sched_debug", "proc/scsi", "proc/timer_list", "proc/timer_stats",
@@ -34,13 +34,11 @@ var (
 	}
 )
 
-// Init is shellcamp-init: PID 1 of a sandbox and the daemon's agent in it.
-// The daemon starts it in the new root with fd 3 = control socket, 4 = this
-// binary, and argument "syslab" for that profile. Requests: "spawn <cols>
-// <rows>", "run" with the script source as an fd, "kill <pgid>" (no reply).
+// Init is shellcamp-init, PID 1 of a sandbox. fd 3 is the control socket, 4 this binary.
+// Requests: "spawn <cols> <rows>", "run" with the script as an fd, "kill <pgid>" (no reply).
 func Init() error {
 	unix.CloseOnExec(ctlFD) // shells must not reach the daemon
-	// shells keep no ptrace rights over a non-dumpable init: its threads keep full caps and fd 3
+	// shells cannot ptrace a non-dumpable init, so its threads keep full caps and fd 3.
 	if err := unix.Prctl(unix.PR_SET_DUMPABLE, 0, 0, 0, 0); err != nil {
 		return err
 	}
@@ -59,8 +57,7 @@ func Init() error {
 
 	var mu sync.Mutex // holds pty before exit for the same pid
 	shells := map[int]bool{}
-	// Go exits on most signals, so root inside could end the sandbox with kill -ALRM 1.
-	// Caught, not ignored: shells would inherit SIG_IGN. Any of them, SIGCHLD among them, reaps.
+	// Go exits on most signals, so kill -ALRM 1 would end the sandbox; caught, not ignored, as shells inherit SIG_IGN.
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs)
 	go func() {
@@ -74,7 +71,7 @@ func Init() error {
 	buf := make([]byte, maxMsg)
 	oob := make([]byte, unix.CmsgSpace(4))
 	for {
-		// CLOEXEC: a script's source fd must not leak into what spawn forks
+		// CLOEXEC: the script source fd must not leak into forks.
 		n, oobn, flags, _, err := unix.Recvmsg(ctlFD, buf, oob, unix.MSG_CMSG_CLOEXEC)
 		if err == unix.EINTR {
 			continue // cheap insurance: returning here would end the sandbox
@@ -83,8 +80,8 @@ func Init() error {
 			return err // the daemon is gone, the sandbox goes with it
 		}
 		fd, msg, bad := takeFD(oob[:oobn]), buf[:n], flags&(unix.MSG_TRUNC|unix.MSG_CTRUNC) != 0
-		if v, ok := fields(msg, "kill", 1); ok && v[0] > 1 { // -1 and 0 would hit every process or init's own group
-			unix.Kill(-int(v[0]), unix.SIGKILL) // no reply: the daemon has stopped waiting
+		if v, ok := fields(msg, "kill", 1); ok && v[0] > 1 { // -1 and 0 would signal every process, or init's own group
+			unix.Kill(-int(v[0]), unix.SIGKILL)
 			closeFD(fd)
 			continue
 		}
@@ -92,7 +89,7 @@ func Init() error {
 		if v, ok := fields(msg, "spawn", 2); ok && !bad {
 			err = spawn(v[0], v[1], shells)
 		} else if string(msg) == "run" && fd >= 0 && !bad {
-			err, fd = run(fd, shells), -1 // run closes it
+			err, fd = run(fd, shells), -1
 		} else {
 			err = errors.New("bad request")
 		}
@@ -108,7 +105,6 @@ func send(msg, oob []byte) error {
 	return unix.Sendmsg(ctlFD, msg[:min(len(msg), maxMsg)], oob, nil, 0)
 }
 
-// setup builds the sandbox's filesystem view and pivots into it.
 func setup() error {
 	unix.Close(4)
 	root, err := os.Getwd()
@@ -121,12 +117,11 @@ func setup() error {
 	}{
 		// paths are relative to the new root until the pivot
 		{"make / private", func() error { return unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, "") }},
-		// the overlay came from the daemon's namespace, so it is locked here and
-		// pivot_root refuses it; a bind of it onto itself is ours
+		// the overlay is from the daemon's namespace, so locked, and pivot_root refuses it; a bind onto itself is ours.
 		{"bind root", func() error { return unix.Mount(root, root, "", unix.MS_BIND|unix.MS_REC, "") }},
 		{"enter root", func() error { return unix.Chdir(root) }}, // the bind, not the mount under it
 		{"mkdir", func() error { return errors.Join(os.MkdirAll("proc", 0o755), os.MkdirAll("dev", 0o755)) }},
-		// proc before the pivot: the kernel wants a fully visible proc in the namespace to allow a new one
+		// proc before the pivot: a new proc needs a fully visible one in the namespace.
 		{"mount proc", func() error {
 			return unix.Mount("proc", "proc", "proc", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "")
 		}},
@@ -143,7 +138,7 @@ func setup() error {
 			return nil
 		}},
 		{"pivot_root", func() error { return unix.PivotRoot(".", ".") }},
-		{"detach old root", func() error { return unix.Unmount(".", unix.MNT_DETACH) }}, // stacked on top
+		{"detach old root", func() error { return unix.Unmount(".", unix.MNT_DETACH) }},
 		{"chdir", func() error { return unix.Chdir("/") }},
 		{"hostname", func() error { return unix.Sethostname([]byte("shellcamp")) }},
 		{"lo up", loUp},
@@ -156,7 +151,7 @@ func setup() error {
 }
 
 func fillDev() error {
-	for _, n := range []string{"null", "zero", "full", "random", "urandom", "tty"} { // mknod is not allowed in a user namespace, bind the host's nodes
+	for _, n := range []string{"null", "zero", "full", "random", "urandom", "tty"} { // mknod is denied in a user namespace, so bind the host's nodes
 		if err := errors.Join(os.WriteFile("dev/"+n, nil, 0o666), unix.Mount("/dev/"+n, "dev/"+n, "", unix.MS_BIND, "")); err != nil {
 			return fmt.Errorf("%s: %w", n, err)
 		}
@@ -201,14 +196,13 @@ func loUp() error {
 	return unix.IoctlIfreq(fd, unix.SIOCSIFFLAGS, ifr)
 }
 
-// spawn starts a shell on a new PTY and sends the master to the daemon.
 func spawn(cols, rows uint32, shells map[int]bool) error {
 	master, err := unix.Open("/dev/ptmx", unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return err
 	}
 	defer unix.Close(master)
-	if err := unix.IoctlSetPointerInt(master, unix.TIOCSPTLCK, 0); err != nil { // unlockpt
+	if err := unix.IoctlSetPointerInt(master, unix.TIOCSPTLCK, 0); err != nil {
 		return err
 	}
 	slave, _, errno := unix.Syscall(unix.SYS_IOCTL, uintptr(master), unix.TIOCGPTPEER, unix.O_RDWR|unix.O_NOCTTY|unix.O_CLOEXEC)
@@ -226,8 +220,7 @@ func spawn(cols, rows uint32, shells map[int]bool) error {
 	return fork(shells, "pty", master, slave, slave, true, sh, "-l")
 }
 
-// fork starts argv in $HOME, or / without one, in a session of its own and
-// sends the daemon its pid as "<kind> <pid>" along with fd.
+// fork starts argv in $HOME, or / without one, in its own session, and sends "<kind> <pid>" with fd.
 func fork(shells map[int]bool, kind string, fd int, in, out uintptr, tty bool, argv ...string) error {
 	dir := "/root"
 	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
@@ -246,8 +239,7 @@ func fork(shells map[int]bool, kind string, fd int, in, out uintptr, tty bool, a
 	return send(fmt.Appendf(nil, "%s %d", kind, pid), unix.UnixRights(fd))
 }
 
-// run starts /bin/sh -c with the source read from src, in its own process
-// group for kill, and sends the read end of its stdout and stderr.
+// run starts /bin/sh -c on the source in its own process group, and sends its output pipe.
 func run(src int, shells map[int]bool) error {
 	f := os.NewFile(uintptr(src), "script")
 	source, err := io.ReadAll(f)
@@ -265,8 +257,8 @@ func run(src int, shells map[int]bool) error {
 		return err
 	}
 	defer unix.Close(p[0])
-	defer unix.Close(p[1]) // only the script writes, so the daemon sees EOF when it is done
-	// shortcut: source travels as an argv string, so it is capped by MAX_ARG_STRLEN (128 KiB) and E2BIG past it; feed it on a fd if checks grow that big.
+	defer unix.Close(p[1]) // only the script writes, so the daemon sees EOF at its end
+	// shortcut: source is an argv string, capped at 128 KiB (E2BIG); pass it on an fd if that grows.
 	return fork(shells, "out", p[0], uintptr(null), uintptr(p[1]), false, "/bin/sh", "-c", string(source))
 }
 
@@ -289,7 +281,7 @@ func reap(shells map[int]bool) {
 	}
 }
 
-// dockerCaps is Docker's default capability set, what shells keep.
+// dockerCaps is Docker's default set, what shells keep.
 var dockerCaps = []int{
 	unix.CAP_CHOWN, unix.CAP_DAC_OVERRIDE, unix.CAP_FSETID, unix.CAP_FOWNER, unix.CAP_MKNOD,
 	unix.CAP_NET_RAW, unix.CAP_SETGID, unix.CAP_SETUID, unix.CAP_SETFCAP, unix.CAP_SETPCAP,
@@ -309,28 +301,25 @@ var (
 		unix.SYS_OPEN_TREE, unix.SYS_OPEN_TREE_ATTR, unix.SYS_FSPICK, unix.SYS_MOUNT_SETATTR, unix.SYS_UNSHARE,
 		unix.SYS_SETNS, unix.SYS_PTRACE,
 	}
-	// the numbers above are the build arch's, so the filter only admits that
-	// arch; its clone check needs little-endian with the flags in args[0],
-	// true of both build arches
+	// syscall numbers are the build arch's, so only that arch is admitted; the clone check reads args[0] as little-endian, true for both.
 	auditArch = map[string]uint32{"amd64": unix.AUDIT_ARCH_X86_64, "arm64": unix.AUDIT_ARCH_AARCH64}[runtime.GOARCH]
 )
 
 const cloneNS = unix.CLONE_NEWNS | unix.CLONE_NEWUTS | unix.CLONE_NEWIPC | unix.CLONE_NEWUSER |
 	unix.CLONE_NEWPID | unix.CLONE_NEWNET | unix.CLONE_NEWCGROUP
 
-// seccompFilter builds the shells' filter: a foreign arch kills, denied
-// syscalls get EPERM, clone3 ENOSYS so libc falls back to clone, whose flags
-// a filter can read.
+// seccompFilter: a foreign arch kills, denied syscalls get EPERM.
+// clone3 gets ENOSYS so libc falls back to clone, whose flags a filter can read.
 func seccompFilter(syslab bool) ([]bpf.RawInstruction, error) {
 	kill := bpf.RetConstant{Val: unix.SECCOMP_RET_KILL_PROCESS}
 	eperm := bpf.RetConstant{Val: unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM)}
 	prog := []bpf.Instruction{
-		bpf.LoadAbsolute{Off: 4, Size: 4}, // seccomp_data.arch
+		bpf.LoadAbsolute{Off: 4, Size: 4}, // arch
 		bpf.JumpIf{Cond: bpf.JumpEqual, Val: auditArch, SkipTrue: 1},
 		kill,
-		bpf.LoadAbsolute{Off: 0, Size: 4}, // seccomp_data.nr
+		bpf.LoadAbsolute{Off: 0, Size: 4}, // syscall number
 	}
-	if runtime.GOARCH == "amd64" { // x32 syscalls share its audit arch, with bit 30 set in the number
+	if runtime.GOARCH == "amd64" { // x32 shares the audit arch, with bit 30 set in the number
 		prog = append(prog,
 			bpf.JumpIf{Cond: bpf.JumpEqual, Val: 0xffffffff, SkipTrue: 2}, // nr -1: a tracer skipping the syscall, not x32
 			bpf.JumpIf{Cond: bpf.JumpGreaterOrEqual, Val: 0x40000000, SkipFalse: 1}, kill)
@@ -345,7 +334,7 @@ func seccompFilter(syslab bool) ([]bpf.RawInstruction, error) {
 		prog = append(prog, bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: nr, SkipTrue: 1}, eperm)
 	}
 	// no firewall labs: nf_tables (CVE-2024-1086) stays out of reach even with NET_ADMIN.
-	// AF_VSOCK ignores network namespaces and reaches the hypervisor, AF_ALG is kernel crypto.
+	// AF_VSOCK ignores network namespaces and reaches the hypervisor; AF_ALG is kernel crypto.
 	prog = append(prog,
 		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: unix.SYS_SOCKET, SkipTrue: 8},
 		bpf.LoadAbsolute{Off: 16, Size: 4}, // args[0], domain
@@ -360,7 +349,7 @@ func seccompFilter(syslab bool) ([]bpf.RawInstruction, error) {
 	if !syslab {
 		prog = append(prog,
 			bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: unix.SYS_CLONE, SkipTrue: 3},
-			bpf.LoadAbsolute{Off: 16, Size: 4}, // low half of args[0], the flags
+			bpf.LoadAbsolute{Off: 16, Size: 4}, // args[0], flags
 			bpf.JumpIf{Cond: bpf.JumpBitsSet, Val: cloneNS, SkipFalse: 1},
 			eperm,
 		)
@@ -368,12 +357,10 @@ func seccompFilter(syslab bool) ([]bpf.RawInstruction, error) {
 	return bpf.Assemble(append(prog, bpf.RetConstant{Val: unix.SECCOMP_RET_ALLOW}))
 }
 
-// harden confines the calling thread and what it forks: Docker's capability
-// bounding set, no_new_privs and the seccomp filter. Caps are per thread, so
-// the caller locks its OS thread and spawns shells from it.
-// init's other threads keep full caps: dropping a thread's permitted set
-// would let the shells, with the same caps, ptrace it through /proc. The
-// filter goes on all of them, because syslab's ptrace reaches init.
+// harden confines the calling thread and its forks: cap bounding set, no_new_privs, seccomp.
+// Caps are per thread, so the caller locks its OS thread and forks shells from it.
+// Other threads keep full caps: dropping them lets shells ptrace them via /proc.
+// The filter goes on all threads: syslab's ptrace reaches init.
 func harden(syslab bool) error {
 	keep := dockerCaps
 	if syslab {

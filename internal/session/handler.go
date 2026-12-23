@@ -14,10 +14,10 @@ type Handler struct {
 	who func(*gin.Context) Actor
 }
 
-// NewHandler takes the function that says who the caller of a request is, a zero Actor for nobody.
+// NewHandler takes the function that says who the caller is; zero Actor is nobody.
 func NewHandler(s *Service, who func(*gin.Context) Actor) *Handler { return &Handler{s, who} }
 
-// Register puts the session routes on g, which is the /api/v1 group.
+// Register puts the session routes on g, the /api/v1 group.
 func (h *Handler) Register(g *gin.RouterGroup) {
 	g.GET("/sessions/:id/terminal", h.terminal) // the ticket says who it is
 	m := g.Group("", func(c *gin.Context) {
@@ -53,7 +53,7 @@ func (h *Handler) Register(g *gin.RouterGroup) {
 	})
 }
 
-// answer sends body, or err when there is one, and then stops the handler chain.
+// answer sends body or err, and stops the handler chain.
 func answer(c *gin.Context, code int, body any, err error) {
 	if err == nil {
 		c.JSON(code, body) // gin leaves a 204 without one
@@ -88,7 +88,7 @@ func (h *Handler) start(c *gin.Context) {
 	answer(c, code, sess, err)
 }
 
-// mine pages through the caller's sessions, newest first, so a live one is always the first.
+// mine pages the caller's sessions, newest first, so a live one leads.
 func (h *Handler) mine(c *gin.Context) {
 	limit, err := strconv.Atoi(c.DefaultQuery("limit", "20"))
 	if err != nil || limit < 1 || limit > 50 {
@@ -100,7 +100,7 @@ func (h *Handler) mine(c *gin.Context) {
 		answer(c, 0, nil, refuse(400, "bad cursor"))
 		return
 	}
-	rows, err := h.s.repo.history(c.Request.Context(), h.who(c).ID, after, limit+1) // one extra tells whether there is a next page
+	rows, err := h.s.repo.history(c.Request.Context(), h.who(c).ID, after, limit+1) // one extra shows a next page
 	var next *string
 	if len(rows) > limit {
 		rows = rows[:limit]

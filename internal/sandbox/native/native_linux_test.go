@@ -37,8 +37,7 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-// fakeInit returns a box and init's side of its control socket: send a
-// message with an fd (-1 for none), recv the next request and its fd.
+// fakeInit returns a box and a fake init: send msg and fd (-1 for none), recv a request and fd.
 func fakeInit(t *testing.T) (*box, func(msg string, fd int), func() (string, int)) {
 	fds, err := unix.Socketpair(unix.AF_UNIX, unix.SOCK_SEQPACKET|unix.SOCK_CLOEXEC, 0)
 	if err != nil {
@@ -75,7 +74,6 @@ func fakeInit(t *testing.T) (*box, func(msg string, fd int), func() (string, int
 	return b, send, recv
 }
 
-// TestProtocol plays init against the daemon side of the control socket.
 func TestProtocol(t *testing.T) {
 	b, send, _ := fakeInit(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -147,9 +145,7 @@ func TestProtocol(t *testing.T) {
 	}
 }
 
-// TestRunScriptCallerGone checks that a caller ctx ending before init
-// replies kills only the script, never init, and that a script which has
-// already exited gets no kill.
+// TestRunScriptCallerGone: a ctx ending before init replies kills only the script; an exited one gets no kill.
 func TestRunScriptCallerGone(t *testing.T) {
 	b, send, recvFD := fakeInit(t)
 	d := &Driver{}
@@ -200,9 +196,9 @@ func TestRunScriptCallerGone(t *testing.T) {
 		t.Fatalf("RunScript = %v", err)
 	}
 
-	// init still serves, and the late reply above did not leak into this one
+	// init still serves; the late reply above did not leak in.
 	c = run(context.Background())
-	if msg := recv(); msg != "run" { // not "kill 13"
+	if msg := recv(); msg != "run" {
 		t.Fatalf("init got %q, want run", msg)
 	}
 	out(14).Close()
@@ -219,10 +215,8 @@ func TestRunScriptCallerGone(t *testing.T) {
 
 var testLimits = sandbox.Limits{MemoryMB: 64, CPUMillis: 500, Pids: 64, TmpfsMB: 16}
 
-// newNative returns a driver of the test's own and fails the test if it leaves
-// a mount, a cgroup (so a process) or a state dir entry. Needs root and an
-// image owned by uid 100000 at $SHELLCAMP_IMAGES/alpine/latest/rootfs
-// (default /var/lib/shellcamp/images), see README.
+// newNative returns a test driver; it fails the test if a mount, cgroup or state entry is left.
+// Needs root and an image owned by uid 100000 at $SHELLCAMP_IMAGES/alpine/latest/rootfs (see README).
 func newNative(t *testing.T) (d *Driver, images, state, exe string) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root")
@@ -235,7 +229,7 @@ func newNative(t *testing.T) (d *Driver, images, state, exe string) {
 	if _, err := os.Stat(alpine); err != nil {
 		t.Skip("no alpine image:", err)
 	}
-	// next to alpine, layer:1 to go on top of it
+	// layer:1 goes on top of alpine
 	images = t.TempDir()
 	layer := filepath.Join(images, "layer/1/rootfs")
 	if err := errors.Join(os.Symlink(alpine, filepath.Join(images, "alpine")), os.MkdirAll(filepath.Join(layer, "etc"), 0o755),
@@ -275,7 +269,6 @@ func newNative(t *testing.T) (d *Driver, images, state, exe string) {
 	return d, images, state, exe
 }
 
-// TestNative drives a real sandbox through its whole life.
 func TestNative(t *testing.T) {
 	d, images, state, exe := newNative(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
@@ -327,7 +320,7 @@ func TestNative(t *testing.T) {
 	if s, err := d.Stats(ctx, id); err != nil || s.Pids < 3 || s.MemoryBytes == 0 || s.CPUUsageUsec == 0 {
 		t.Errorf("Stats = %+v, %v", s, err)
 	}
-	// init survives the signal, or its exit would take the shell; the shell is confined, see TestNativeEscape for how
+	// init must survive the signal, or its exit takes the shell down.
 	term.Write([]byte("kill -ALRM 1; sleep 1; grep Seccomp: /proc/self/status; echo alive-$((3*3))\n"))
 	if out := readUntil(t, term, "alive-9"); !strings.Contains(out, "Seccomp:\t2") {
 		t.Errorf("shell without a filter: %q", out)
@@ -428,7 +421,6 @@ func TestNative(t *testing.T) {
 	}
 }
 
-// TestNativeEscape looks, as root inside, for what each layer must hide or refuse.
 func TestNativeEscape(t *testing.T) {
 	d, _, state, _ := newNative(t)
 	for name, profile := range map[string]sandbox.Profile{"default": sandbox.ProfileDefault, "syslab": sandbox.ProfileSyslab} {
@@ -464,7 +456,7 @@ umount /proc/kcore 2>&1 | grep -q 'not permitted' || echo umount`)
 			if len(out) != 0 || err != nil {
 				t.Errorf("%v\n%s", err, out)
 			}
-			// a shell that takes over init (syslab has ptrace) must stay under the filter
+			// a shell that takes over init (syslab has ptrace) must stay filtered.
 			b, _ := d.box(name)
 			threads, _ := filepath.Glob(fmt.Sprintf("/proc/%d/task/*/status", b.cmd.Process.Pid))
 			for _, f := range threads {
@@ -479,9 +471,7 @@ umount /proc/kcore 2>&1 | grep -q 'not permitted' || echo umount`)
 	}
 }
 
-// TestNativeLeaks creates and destroys $SHELLCAMP_CYCLES sandboxes (20 if
-// unset); newNative checks what is left at the end. The sandboxes go in a
-// cgroup below the root, like a unit's delegated one.
+// TestNativeLeaks runs $SHELLCAMP_CYCLES (default 20) sandboxes in a cgroup below the root, like a unit's delegated one.
 func TestNativeLeaks(t *testing.T) {
 	outer, images, state, exe := newNative(t)
 	d, err := New(images, state, exe, outer.parent)
@@ -522,8 +512,7 @@ func TestNativeLeaks(t *testing.T) {
 	}
 }
 
-// readUntil reads the terminal until want shows up, or fails after 20s, and
-// returns what it read.
+// readUntil reads the terminal until want shows up (or 20s), and returns the output.
 func readUntil(t *testing.T, term sandbox.Terminal, want string) string {
 	t.Helper()
 	f := term.(*terminal)
@@ -633,10 +622,8 @@ func TestSeccompFilter(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		run := func(audit, nr uint32, args ...uint32) uint32 { // one word per argument
-			// seccomp_data; the VM loads big-endian where the kernel loads
-			// native order, so each word goes big-endian where a
-			// little-endian kernel keeps it
+		run := func(audit, nr uint32, args ...uint32) uint32 {
+			// the VM loads big-endian, so words are stored big-endian in seccomp_data.
 			data := make([]byte, 64)
 			binary.BigEndian.PutUint32(data[0:], nr)
 			binary.BigEndian.PutUint32(data[4:], audit)

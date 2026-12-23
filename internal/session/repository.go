@@ -41,7 +41,7 @@ func (r repo) lab(ctx context.Context, a Actor, id int64) (l struct {
 	return l, found(err, "lab")
 }
 
-// images are the image's own name:version and those below it, nearest first.
+// images are name:version of the image and those below it, nearest first.
 func (r repo) images(ctx context.Context, id int64) (out []string, err error) {
 	err = r.db.WithContext(ctx).Raw(`WITH RECURSIVE c AS (
 		SELECT id, slug, version, base_image_id, 0 AS n FROM images WHERE id = ?
@@ -50,10 +50,10 @@ func (r repo) images(ctx context.Context, id int64) (out []string, err error) {
 	return out, err
 }
 
-// claim inserts s, or changes it to the live session its user already has.
+// claim inserts s, or changes it to the user's live session.
 func (r repo) claim(ctx context.Context, s *Session) (created bool, err error) {
 	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// the unique index is per user and lab; one session per user takes a lock per user
+		// the unique index is per user and lab, one session per user needs a lock
 		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended('session of user ' || ?::bigint, 0))", s.UserID).Error; err != nil {
 			return err
 		}
@@ -77,7 +77,7 @@ func (r repo) activate(ctx context.Context, id string, now time.Time) (bool, err
 	return res.RowsAffected == 1, res.Error
 }
 
-// end closes the live sessions that match the condition and returns their ids.
+// end closes matching live sessions and returns their ids.
 func (r repo) end(ctx context.Context, state, cond string, arg any) (ids []string, err error) {
 	var rows []Session
 	err = r.db.WithContext(ctx).Model(&rows).Clauses(clause.Returning{Columns: []clause.Column{{Name: "id"}}}).
@@ -88,8 +88,8 @@ func (r repo) end(ctx context.Context, state, cond string, arg any) (ids []strin
 	return ids, err
 }
 
-// extend adds one extension unless all of them were used: there is no column
-// for the count, the time given since the start tells it.
+// extend adds one extension unless all are used. No column holds the count;
+// the time since the start tells it.
 func (r repo) extend(ctx context.Context, id string, now time.Time) (bool, error) {
 	res := r.db.WithContext(ctx).Model(&Session{}).
 		Where("id = ? AND state = ? AND expires_at > ? AND expires_at < started_at + make_interval(secs => ?)",
@@ -128,7 +128,7 @@ func (r repo) history(ctx context.Context, userID int64, after string, limit int
 	return out, err
 }
 
-// taught keeps the sessions s whose lab and user are both in a classroom of the teacher.
+// taught keeps sessions with a lab and user in the teacher's classroom.
 func taught(teacherID int64) func(*gorm.DB) *gorm.DB {
 	return func(db *gorm.DB) *gorm.DB {
 		return db.Where(`EXISTS (
@@ -167,7 +167,7 @@ func (r repo) complete(ctx context.Context, s Session, stepID int64) (labDone bo
 		s.UserID, stepID, s.ID).Error; err != nil {
 		return false, err
 	}
-	// not in one transaction with the insert: of two last steps verified together, the later one must see the other
+	// not in the insert's transaction: of two last steps verified together, the later must see the other
 	err = db.Raw(`SELECT NOT EXISTS (SELECT 1 FROM lab_steps st WHERE st.lab_id = ? AND NOT EXISTS (
 		SELECT 1 FROM step_completions c WHERE c.step_id = st.id AND c.user_id = ?))`, s.LabID, s.UserID).Scan(&labDone).Error
 	return labDone, err

@@ -1,4 +1,4 @@
-// Package api assembles the HTTP server: the host check, the pages and the API routes.
+// Package api assembles the HTTP server: host check, pages and API routes.
 package api
 
 import (
@@ -9,11 +9,10 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// Handler answers to the given host names only; pages maps a path to its html and
-// register puts the routes on /api/v1.
+// Handler serves the given hosts only, with the pages and /api/v1 routes.
 func Handler(hosts []string, pages map[string][]byte, register func(*gin.RouterGroup)) http.Handler {
 	r := gin.Default()
-	// with DNS rebinding a page on evil.example resolves to this server, and its Origin then matches its Host
+	// blocks DNS rebinding, where a foreign page's Origin matches its Host.
 	r.Use(func(c *gin.Context) {
 		u := url.URL{Host: c.Request.Host} // Hostname drops the port and the [] of IPv6
 		if !slices.Contains(hosts, u.Hostname()) {

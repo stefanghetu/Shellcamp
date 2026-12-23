@@ -12,8 +12,8 @@ import (
 
 const (
 	touchEvery  = time.Minute
-	idleAfter   = 15*time.Minute + touchEvery    // last_activity_at can be that much behind, nobody is cut off early
-	createLimit = createTimeout + 30*time.Second // a row still starting after it was left by a crash
+	idleAfter   = 15*time.Minute + touchEvery    // last_activity_at can lag this much; nobody is cut off early
+	createLimit = createTimeout + 30*time.Second // a row still starting after this was left by a crash
 )
 
 // Run reconciles at once and then every 30 s, forever.
@@ -25,8 +25,8 @@ func (s *Service) Run() {
 	}
 }
 
-// reconcile syncs the sessions table and the daemon once. It closes sessions
-// out of time, destroys sandboxes without a live row and fails live rows without a sandbox.
+// reconcile closes sessions out of time, destroys sandboxes without a live row
+// and fails live rows without a sandbox.
 func (s *Service) reconcile(ctx context.Context) error {
 	s.reasons.Clear()
 	s.verified.Clear()
@@ -40,8 +40,8 @@ func (s *Service) reconcile(ctx context.Context) error {
 		}
 	}
 
-	// the daemon before the table: a sandbox's row is always older than the
-	// sandbox, so one that is listed and has no live row is an orphan for sure
+	// read the daemon first: a row is always older than its sandbox, so a
+	// listed sandbox with no live row is surely an orphan.
 	lctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	resp, err := s.daemon.List(lctx, &pb.ListRequest{})
@@ -63,7 +63,7 @@ func (s *Service) reconcile(ctx context.Context) error {
 		case listed && r.State == starting:
 			errs = append(errs, s.launch(ctx, r)) // finish the start that lost its api
 		case !listed:
-			// one miss of a running one is tolerated: a blip must not cost a live sandbox
+			// one miss is tolerated: a blip must not cost a live sandbox
 			if misses[r.ID] = s.misses[r.ID] + 1; misses[r.ID] >= 2 || crashed {
 				errs = append(errs, s.end(ctx, r.ID, failed, "lost"))
 			}

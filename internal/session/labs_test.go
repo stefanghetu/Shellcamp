@@ -17,7 +17,7 @@ import (
 	"github.com/ursus161/shellcamp/internal/testdb"
 )
 
-// solutions has what a student types for each step of labs/runtime.sql.
+// solutions are what a student types for each step of labs/runtime.sql.
 var solutions = map[string][]string{
 	"processes": {
 		`echo $$ > ~/shell.pid`,
@@ -65,10 +65,9 @@ var solutions = map[string][]string{
 	},
 }
 
-// TestLabs types the solutions in the browser's terminal of a real sandbox and
-// verifies every step, before and after. $SHELLCAMP_LABS is the driver, docker or
-// native (as root, after make build); both need the images ubuntu-base:24.04 and
-// ubuntu-syslab:24.04, the second with strace.
+// TestLabs types the solutions into a real sandbox and verifies each step,
+// before and after. $SHELLCAMP_LABS is the driver: docker or native (as root,
+// after make build). Both need ubuntu-base:24.04 and ubuntu-syslab:24.04 (with strace).
 func TestLabs(t *testing.T) {
 	var d sandbox.Driver
 	var err error

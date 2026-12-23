@@ -428,7 +428,7 @@ func (w *world) dial(who int, id string) tty {
 	return tty{ws, map[websocket.MessageType]string{}}
 }
 
-// see reads until want shows up, JSON in text frames and the rest in binary ones; the end message also closes.
+// see reads until want shows up; the end message also closes.
 func (w *world) see(ws tty, want string) {
 	w.Helper()
 	ctx, cancel := context.WithTimeout(w.Context(), 5*time.Second)

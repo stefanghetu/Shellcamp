@@ -12,8 +12,8 @@ import (
 	"github.com/ursus161/shellcamp/internal/sandbox"
 )
 
-// Driver has shells that echo what is typed, print a resize as "80x24" and end
-// with code 3 on "exit". The only file is /ok and every script passes.
+// Driver has shells that echo input, print resizes as "80x24", and exit 3 on "exit".
+// The only file is /ok, and every script passes.
 type Driver struct {
 	sandbox.Driver               // panics on what no test uses
 	In, Out        chan struct{} // when set, Create sends on In, then waits for Out
@@ -41,14 +41,14 @@ func (d *Driver) List(context.Context) (ids []string, _ error) {
 	return ids, nil
 }
 
-// Has reports whether these are all the sandboxes there are.
+// Has reports whether these are all the sandboxes.
 func (d *Driver) Has(ids ...string) bool {
 	got, _ := d.List(context.Background())
 	slices.Sort(ids)
 	return slices.Equal(got, ids)
 }
 
-// Set makes these all the sandboxes there are, behind the daemon's back.
+// Set makes these the only sandboxes, behind the daemon's back.
 func (d *Driver) Set(ids ...string) {
 	d.boxes.Clear()
 	for _, id := range ids {

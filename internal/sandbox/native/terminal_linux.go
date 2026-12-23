@@ -20,14 +20,12 @@ import (
 
 var errInitGone = errors.New("native: sandbox init exited")
 
-// replyTimeout bounds how long init may take to answer a request; past it
-// the agent is stuck and the sandbox is killed.
+// replyTimeout bounds init's reply time; past it the sandbox is killed.
 const replyTimeout = 10 * time.Second
 
-// box is one running sandbox, seen through its init.
 type box struct {
 	cmd     *exec.Cmd
-	cg      string        // cgroup dir
+	cg      string
 	ctl     *net.UnixConn // SOCK_SEQPACKET, one message per read
 	spawnMu sync.Mutex    // one request in flight, so replies match
 	replies chan reply
@@ -48,8 +46,7 @@ func oomKills(cg string) (uint64, error) {
 	return cgValue(filepath.Join(cg, "memory.events"), "oom_kill")
 }
 
-// read dispatches agent messages: "ready", "pty <pid>" with the PTY master
-// fd, "out <pid>" with a script's output pipe, "exit <pid> <code>", "err <text>".
+// read dispatches agent messages: ready, pty <pid> (PTY fd), out <pid> (pipe fd), exit, err.
 func (b *box) read() {
 	defer func() {
 		for _, t := range b.shells {
@@ -97,7 +94,7 @@ func (b *box) read() {
 		select {
 		case b.replies <- r:
 		default: // nobody asked
-			if r.t != nil { // forgotten too, or a rogue init fills the daemon's memory
+			if r.t != nil { // forgotten too, or a rogue init fills memory
 				delete(b.shells, r.t.pid)
 				r.t.Close()
 			}
@@ -135,7 +132,7 @@ func (b *box) await(ctx context.Context) (*terminal, error) {
 	case <-b.dead:
 		return nil, errInitGone
 	case <-ctx.Done():
-		b.cmd.Process.Kill() // a stuck agent is a broken sandbox, and a late reply must not reach the next caller
+		b.cmd.Process.Kill() // a stuck agent breaks the sandbox; a late reply must not reach the next caller
 		return nil, ctx.Err()
 	}
 }
@@ -147,15 +144,13 @@ func (b *box) kill() {
 	b.ctl.Close()
 }
 
-// request sends msg, with oob fds, to init and waits for the process it starts.
 func (b *box) request(ctx context.Context, msg, oob []byte) (*terminal, error) {
 	b.spawnMu.Lock()
 	defer b.spawnMu.Unlock()
 	if _, _, err := b.ctl.WriteMsgUnix(msg, oob, nil); err != nil {
 		return nil, err
 	}
-	// The caller's ctx must not kill init, only a stuck agent does: wait for
-	// the reply even past it, or it would reach the next request.
+	// Only a stuck agent may kill init: wait for the reply past ctx, or it reaches the next request.
 	actx, cancel := context.WithTimeout(context.WithoutCancel(ctx), replyTimeout)
 	defer cancel()
 	t, err := b.await(actx)
@@ -176,7 +171,7 @@ func (b *box) stop(t *terminal) bool {
 	case <-t.done:
 		return false
 	default:
-		// shortcut: kills the process group, a child that calls setsid escapes; give scripts their own cgroup if that matters.
+		// shortcut: a child that calls setsid escapes the group kill; give scripts their own cgroup.
 		b.ctl.Write(fmt.Appendf(nil, "kill %d", t.pid)) // init never replies to kill, so no request lock
 		return true
 	}
@@ -199,8 +194,7 @@ func (d *Driver) Spawn(ctx context.Context, id string, cols, rows uint32) (sandb
 	return t, nil
 }
 
-// RunScript has init run /bin/sh -c source, confined like a shell. The
-// source goes by memfd: it does not fit an agent message.
+// RunScript has init run source with /bin/sh -c, confined like a shell. Source goes by memfd, too big for a message.
 func (d *Driver) RunScript(ctx context.Context, id, source string) (int, []byte, error) {
 	b, err := d.box(id)
 	if err != nil {
@@ -220,13 +214,13 @@ func (d *Driver) RunScript(ctx context.Context, id, source string) (int, []byte,
 		return 0, nil, err
 	}
 	defer t.Close()
-	if err := t.SetReadDeadline(time.Time{}); err != nil { // no deadline support means a read the ctx cannot end
+	if err := t.SetReadDeadline(time.Time{}); err != nil { // without a deadline, ctx cannot end the read
 		b.stop(t)
 		return 0, nil, err
 	}
 	stopRead := context.AfterFunc(ctx, func() { t.SetReadDeadline(time.Now()) })
 	defer stopRead()
-	// shortcut: reads until every writer is gone, so a background job holding stdout runs the script into its timeout, as on docker.
+	// shortcut: reads until every writer is gone, so a background job holds the script to its timeout, as on docker.
 	out, err := sandbox.ReadOutput(t)
 	read := err == nil
 	code := 0
@@ -250,7 +244,7 @@ type terminal struct {
 	code      int
 	err       error
 	cg        string
-	oomBefore uint64 // oom_kill count at spawn, so older OOMs do not count
+	oomBefore uint64 // oom_kill count at spawn; older OOMs do not count
 }
 
 func (t *terminal) Resize(cols, rows uint32) error {
@@ -268,7 +262,7 @@ func (t *terminal) Wait(ctx context.Context) (int, bool, error) {
 	select {
 	case <-t.done:
 		if t.cg != "" {
-			// memory.oom.group takes init too, so its exit report for the shell may never come
+			// memory.oom.group kills init too, so the shell's exit report may never come.
 			if n, err := oomKills(t.cg); err == nil && n > t.oomBefore {
 				return 137, true, nil
 			}

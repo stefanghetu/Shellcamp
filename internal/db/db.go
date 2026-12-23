@@ -1,4 +1,4 @@
-// Package db is GORM on PostgreSQL, for the packages that use it.
+// Package db is GORM on PostgreSQL.
 package db
 
 import (
@@ -13,7 +13,7 @@ import (
 	"gorm.io/gorm/logger"
 )
 
-// Wrap puts GORM on a pool, so api keeps one set of connections. It pings.
+// Wrap puts GORM on a shared pool and pings it.
 func Wrap(pool *pgxpool.Pool) (*gorm.DB, error) {
 	return gorm.Open(postgres.New(postgres.Config{Conn: stdlib.OpenDBFromPool(pool)}), &gorm.Config{
 		Logger: logger.New(log.New(os.Stderr, "", log.LstdFlags), logger.Config{
