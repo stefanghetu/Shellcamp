@@ -1,4 +1,4 @@
-// api serves the browser: REST and the terminal WebSocket.
+// api serves the browser: REST, the terminal WebSocket and the player page.
 package main
 
 import (
@@ -20,6 +20,7 @@ import (
 	"github.com/ursus161/shellcamp/internal/db"
 	"github.com/ursus161/shellcamp/internal/session"
 	pb "github.com/ursus161/shellcamp/proto/shellcamp"
+	"github.com/ursus161/shellcamp/web/player"
 )
 
 func main() {
@@ -64,7 +65,7 @@ func main() {
 		sessions.Profile = pb.Profile_PROFILE_SYSLAB
 	}
 	go sessions.Run()
-	handler := api.Handler(strings.Split(*hosts, ","), nil, session.NewHandler(sessions, who).Register)
+	handler := api.Handler(strings.Split(*hosts, ","), player.Pages, session.NewHandler(sessions, who).Register)
 	log.Printf("listening on %s, daemon %s", *addr, *socket)
 	log.Fatal(http.ListenAndServe(*addr, handler))
 }

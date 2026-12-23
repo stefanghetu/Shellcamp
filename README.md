@@ -66,7 +66,9 @@ sc check s1 '{"checks":[{"portListening":{"port":80}}]}'
 sc rm s1
 ```
 
-Sessions: `make api` next to the daemon and a seeded database, then `curl -X POST localhost:8080/api/v1/labs/1/sessions`. There is no login yet: `-dev-user` makes every request that user, only on a loopback `-addr`; without it the session routes answer 401. `-image` replaces the image of every lab. Behind a real name, list it in `-host`: other Host headers are refused.
+Browser terminal: `make api` next to the daemon and a seeded database, open http://localhost:8080/play. There is no login yet: `-dev-user` makes every request that user, only on a loopback `-addr`; without it the session routes answer 401. `-image` replaces the image of every lab. Behind a real name, list it in `-host`: other Host headers are refused.
+
+`/live` lists the sessions running now, to watch read-only: all of them for an admin, who can also stop them, those of their classes for a teacher.
 
 Sessions last 1 h, extended by 15 min twice at most, and end after 15 min without a keystroke. The `sessions` table is the desired state: an api restart keeps them, and every 30 s api closes what is over or lost and destroys sandboxes without a live row.
 
@@ -117,6 +119,6 @@ sudo systemctl enable --now shellcampd shellcamp-api
 - `internal/daemon/`: the gRPC server: sessions, scrollback, deadlines
 - `internal/session/`: sessions: handlers, session policy, repository, the terminal WebSocket proxy, reconciliation
 - `internal/api/`: assembles the HTTP server
-- `web/player/`: the browser terminal page
+- `web/player/`: the browser terminal and the live sessions page, embedded into api
 - `cmd/shellcampd/`, `cmd/sandboxctl/`, `cmd/shellcamp-init/`: the daemon, its dev CLI and the sandbox PID 1
 - `cmd/api/`: the api server
