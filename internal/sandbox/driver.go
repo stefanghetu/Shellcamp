@@ -26,8 +26,9 @@ type Limits struct {
 }
 
 type Spec struct {
-	ID       string // from api, also names the cgroup / container
-	Image    string
+	ID       string   // from api, also names the cgroup / container
+	Image    string   // name:version
+	Base     []string // images below Image, nearest first
 	Limits   Limits
 	Profile  Profile
 	Deadline time.Time // absolute, the daemon destroys the sandbox at it, usually something big

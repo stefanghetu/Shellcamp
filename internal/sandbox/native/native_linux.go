@@ -117,7 +117,7 @@ func New(images, state, init, cgroup string) (*Driver, error) {
 }
 
 func (d *Driver) Create(ctx context.Context, s sandbox.Spec) error {
-	if !validName.MatchString(s.ID) || !validName.MatchString(s.Image) {
+	if !validName.MatchString(s.ID) {
 		return errors.New("native: bad id or image name")
 	}
 	if s.Limits.MemoryMB == 0 || s.Limits.CPUMillis == 0 || s.Limits.Pids == 0 {
@@ -164,22 +164,42 @@ func (d *Driver) settle(ctx context.Context, id string) (*box, error) {
 	}
 }
 
-func (d *Driver) create(ctx context.Context, s sandbox.Spec) (*box, error) {
-	lower := filepath.Join(d.images, s.Image)
-	fi, err := os.Stat(lower)
+// rootfs finds <images>/<name>/<version>/rootfs of name:version, "latest" without a version.
+func (d *Driver) rootfs(image string) (string, error) {
+	name, version, ok := strings.Cut(image, ":")
+	if !ok {
+		version = "latest"
+	}
+	if !validName.MatchString(name) || !validName.MatchString(version) {
+		return "", fmt.Errorf("native: invalid image %q", image)
+	}
+	dir := filepath.Join(d.images, name, version, "rootfs")
+	fi, err := os.Stat(dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("%w: image %s", sandbox.ErrNotFound, s.Image)
+		return "", fmt.Errorf("%w: image %s", sandbox.ErrNotFound, image)
 	}
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	if st, _ := fi.Sys().(*syscall.Stat_t); !fi.IsDir() || st == nil || st.Uid != hostID {
-		return nil, fmt.Errorf("native: image %s must be a directory owned by uid %d, see README", s.Image, hostID)
+		return "", fmt.Errorf("native: %s must be a directory owned by uid %d, see README", dir, hostID)
+	}
+	return dir, nil
+}
+
+func (d *Driver) create(ctx context.Context, s sandbox.Spec) (*box, error) {
+	var lower []string
+	for _, image := range append([]string{s.Image}, s.Base...) {
+		dir, err := d.rootfs(image)
+		if err != nil {
+			return nil, err
+		}
+		lower = append(lower, dir)
 	}
 	if err := d.teardown(ctx, s.ID, nil); err != nil { // leftovers of a failed Create
 		return nil, err
 	}
-	b, err := d.start(ctx, lower, s)
+	b, err := d.start(ctx, strings.Join(lower, ":"), s)
 	if err != nil {
 		return nil, errors.Join(err, d.teardown(context.WithoutCancel(ctx), s.ID, nil))
 	}

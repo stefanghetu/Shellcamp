@@ -174,6 +174,7 @@ const (
 	draft // by ann
 	archived
 	unready
+	layered
 )
 
 type world struct {
@@ -190,9 +191,10 @@ func setup(t *testing.T, f *fakeDaemon) *world {
 			('ann', 'a@x', '!', 'member'), ('bob', 'b@x', '!', 'member'), ('tess', 't@x', '!', 'member'), ('carl', 'c@x', '!', 'member'), ('root', 'r@x', '!', 'admin');
 		INSERT INTO categories (slug, name) VALUES ('basics', 'Basics');
 		INSERT INTO images (slug, version, rootfs_path, status) VALUES ('alpine', '1', '/', 'ready'), ('new', '1', '/', 'building');
+		INSERT INTO images (slug, version, rootfs_path, status, base_image_id) VALUES ('top-syslab', '2', '/', 'ready', 1);
 		INSERT INTO labs (slug, title, category_id, image_id, author_id, status, published_at) VALUES
 			('pub', 'Pub', 1, 1, 1, 'published', now()), ('class', 'Class', 1, 1, 3, 'published', now()), ('draft', 'Draft', 1, 1, 1, 'draft', NULL),
-			('archived', 'Archived', 1, 1, 1, 'archived', now()), ('unready', 'Unready', 1, 2, 1, 'published', now());
+			('archived', 'Archived', 1, 1, 1, 'archived', now()), ('unready', 'Unready', 1, 2, 1, 'published', now()), ('layered', 'Layered', 1, 3, 1, 'published', now());
 		INSERT INTO lab_steps (lab_id, step_number, title, check_spec) VALUES
 			(1, 1, 'file',   '{"checks": [{"fileExists": {"path": "/ok"}}]}'),
 			(1, 2, 'script', '{"checks": [{"fileExists": {"path": "/ok"}}, {"script": {"source": "true"}}]}'),
@@ -330,7 +332,7 @@ func TestStart(t *testing.T) {
 		left := time.Until(at)
 		return left > d-time.Minute && left <= d
 	}
-	if req := f.created; req.SessionId != r.ID || req.Image != "alpine" || !within(r.ExpiresAt, time.Hour) || !within(req.Deadline.AsTime(), 2*time.Hour) {
+	if req := f.created; req.SessionId != r.ID || req.Image != "alpine:1" || len(req.BaseImages) != 0 || req.Profile != pb.Profile_PROFILE_UNSPECIFIED || !within(r.ExpiresAt, time.Hour) || !within(req.Deadline.AsTime(), 2*time.Hour) {
 		t.Fatalf("session until %v, create = %v", r.ExpiresAt, req)
 	}
 	if again := w.call(200, bob, "POST", "/labs/1/sessions"); again.ID != r.ID {
@@ -342,6 +344,11 @@ func TestStart(t *testing.T) {
 	w.exec("UPDATE sessions SET expires_at = now() - interval '1 second' WHERE id = ?", r.ID)
 	w.start(bob, class) // the old one is over, reconciled or not
 	w.is(r.ID, expired)
+
+	w.start(carl, layered)
+	if req := f.created; req.Image != "top-syslab:2" || !slices.Equal(req.BaseImages, []string{"alpine:1"}) || req.Profile != pb.Profile_PROFILE_SYSLAB {
+		t.Fatalf("layered create = %v", req)
+	}
 
 	for want, err := range map[int]error{503: status.Error(codes.ResourceExhausted, ""), 502: status.Error(codes.Internal, "")} {
 		f.fail = err
@@ -437,8 +444,17 @@ func TestAccess(t *testing.T) {
 	w.call(404, root, "GET", "/sessions/x")
 	w.call(404, tess, "GET", "/sessions/"+w.start(ann, pub))   // not a lab of the classroom
 	w.call(404, tess, "GET", "/sessions/"+w.start(bob, class)) // not a student of it
-	if all, err := w.s.Live(t.Context()); err != nil || len(all) != 2 || all[0].Username != "bob" {
-		t.Fatalf("live = %+v %v", all, err)
+	w.start(tess, class)
+	w.exec("INSERT INTO classroom_members (classroom_id, user_id) VALUES (1, 2)") // now bob is
+	w.call(401, guest, "GET", "/sessions")
+	for who, want := range map[int]string{root: "tess bob ann", tess: "bob", carl: "bob", bob: ""} {
+		var got []string
+		for _, s := range w.call(200, who, "GET", "/sessions").Sessions {
+			got = append(got, s.Username)
+		}
+		if strings.Join(got, " ") != want {
+			t.Errorf("user %d watches %q, want %q", who, got, want)
+		}
 	}
 }
 

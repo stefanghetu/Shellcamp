@@ -26,12 +26,16 @@ func (h *Handler) Register(g *gin.RouterGroup) {
 	})
 	m.POST("/labs/:id/sessions", h.start)
 	m.GET("/me/sessions", h.mine)
+	m.GET("/sessions", func(c *gin.Context) {
+		rows, err := h.s.watchable(c.Request.Context(), h.who(c))
+		answer(c, 200, gin.H{"sessions": append([]Session{}, rows...), "admin": h.who(c).Admin}, err)
+	})
 	m.GET("/sessions/:id", func(c *gin.Context) {
 		sess, err := h.s.get(c.Request.Context(), h.who(c), c.Param("id"))
 		answer(c, 200, sess, err)
 	})
 	m.DELETE("/sessions/:id", func(c *gin.Context) {
-		answer(c, 204, nil, h.s.Stop(c.Request.Context(), h.who(c), c.Param("id")))
+		answer(c, 204, nil, h.s.stop(c.Request.Context(), h.who(c), c.Param("id")))
 	})
 	m.POST("/sessions/:id/extend", func(c *gin.Context) {
 		sess, err := h.s.extend(c.Request.Context(), h.who(c), c.Param("id"))

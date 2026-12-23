@@ -68,7 +68,7 @@ func main() {
 		sessions.Profile = pb.Profile_PROFILE_SYSLAB
 	}
 	go sessions.Run()
-	handler := api.Handler(strings.Split(*hosts, ","), player.Index, session.NewHandler(sessions, who).Register)
+	handler := api.Handler(strings.Split(*hosts, ","), player.Pages, session.NewHandler(sessions, who).Register)
 	log.Printf("listening on %s, daemon %s", *addr, *socket)
 	log.Fatal(http.ListenAndServe(*addr, handler))
 }

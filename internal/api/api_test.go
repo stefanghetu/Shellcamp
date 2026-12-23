@@ -10,7 +10,7 @@ import (
 
 func TestHost(t *testing.T) {
 	gin.SetMode(gin.TestMode)
-	h := Handler([]string{"localhost", "::1", "shellcamp.example"}, nil, func(*gin.RouterGroup) {})
+	h := Handler([]string{"localhost", "::1", "shellcamp.example"}, map[string][]byte{"/play": nil}, func(*gin.RouterGroup) {})
 	for host, want := range map[string]int{
 		"localhost:8080":    http.StatusOK,
 		"[::1]:8080":        http.StatusOK,

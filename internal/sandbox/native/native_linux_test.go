@@ -352,8 +352,8 @@ var testLimits = sandbox.Limits{MemoryMB: 64, CPUMillis: 500, Pids: 64, TmpfsMB:
 
 // newNative returns a driver of the test's own and fails the test if it leaves
 // a mount, a cgroup (so a process) or a state dir entry. Needs root and an
-// image owned by uid 100000 at $SHELLCAMP_IMAGES/alpine (default
-// /var/lib/shellcamp/images), see README.
+// image owned by uid 100000 at $SHELLCAMP_IMAGES/alpine/latest/rootfs
+// (default /var/lib/shellcamp/images), see README.
 func newNative(t *testing.T) (d *Driver, images, state, exe string) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root")
@@ -362,8 +362,17 @@ func newNative(t *testing.T) (d *Driver, images, state, exe string) {
 	if images == "" {
 		images = "/var/lib/shellcamp/images"
 	}
-	if _, err := os.Stat(filepath.Join(images, "alpine")); err != nil {
+	alpine := filepath.Join(images, "alpine")
+	if _, err := os.Stat(alpine); err != nil {
 		t.Skip("no alpine image:", err)
+	}
+	// next to alpine, layer:1 to go on top of it
+	images = t.TempDir()
+	layer := filepath.Join(images, "layer/1/rootfs")
+	if err := errors.Join(os.Symlink(alpine, filepath.Join(images, "alpine")), os.MkdirAll(filepath.Join(layer, "etc"), 0o755),
+		os.WriteFile(filepath.Join(layer, "etc/motd"), []byte("from the layer\n"), 0o644),
+		os.Chown(layer, hostID, hostID), os.Chown(filepath.Join(layer, "etc"), hostID, hostID)); err != nil {
+		t.Fatal(err)
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -403,7 +412,7 @@ func TestNative(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	id := "test-native"
-	spec := sandbox.Spec{ID: id, Image: "alpine", Limits: testLimits}
+	spec := sandbox.Spec{ID: id, Image: "layer:1", Base: []string{"alpine"}, Limits: testLimits}
 	if err := d.Create(ctx, sandbox.Spec{ID: id, Image: "alpine"}); err == nil {
 		t.Fatal("Create without limits succeeded")
 	}
@@ -475,8 +484,8 @@ kill -ALRM 1; sleep 1; echo alive-$((3*3))
 	}
 	term.Close()
 
-	if code, out, err := d.RunScript(ctx, id, "pwd; exit 4"); err != nil || code != 4 || string(out) != "/root\n" {
-		t.Errorf("RunScript = %d, %q, %v; want 4, /root", code, out, err)
+	if code, out, err := d.RunScript(ctx, id, "pwd; cat /etc/motd; exit 4"); err != nil || code != 4 || string(out) != "/root\nfrom the layer\n" {
+		t.Errorf("RunScript = %d, %q, %v; want 4, /root and the layer's motd", code, out, err)
 	}
 	// confined like a shell, stdin empty, stderr in the output
 	_, status, err := d.RunScript(ctx, id, "grep -E 'CapBnd|NoNewPrivs|Seccomp:' /proc/self/status; cat; echo err >&2")

@@ -33,13 +33,21 @@ func found(err error, what string) error {
 // lab finds a published lab, or a draft for its author and admins, and its image.
 func (r repo) lab(ctx context.Context, a Actor, id int64) (l struct {
 	ImageID int64
-	Image   string
 	Ready   bool
 }, err error) {
 	err = r.db.WithContext(ctx).Table("labs l").Joins("JOIN images i ON i.id = l.image_id").
-		Select("l.image_id, i.slug AS image, i.status = 'ready' AS ready").
+		Select("l.image_id, i.status = 'ready' AS ready").
 		Where("l.id = ? AND (l.status = 'published' OR l.status = 'draft' AND (? OR l.author_id = ?))", id, a.Admin, a.ID).Take(&l).Error
 	return l, found(err, "lab")
+}
+
+// images are the image's own name:version and those below it, nearest first.
+func (r repo) images(ctx context.Context, id int64) (out []string, err error) {
+	err = r.db.WithContext(ctx).Raw(`WITH RECURSIVE c AS (
+		SELECT id, slug, version, base_image_id, 0 AS n FROM images WHERE id = ?
+		UNION ALL SELECT i.id, i.slug, i.version, i.base_image_id, n + 1 FROM images i JOIN c ON i.id = c.base_image_id WHERE n < 20 -- a cycle must end
+	) SELECT slug || ':' || version FROM c ORDER BY n`, id).Scan(&out).Error
+	return out, err
 }
 
 // claim inserts s, or changes it to the live session its user already has.
@@ -95,8 +103,8 @@ func (r repo) touch(ctx context.Context, id string) error {
 }
 
 func view(db *gorm.DB) *gorm.DB {
-	return db.Table("sessions s").Joins("JOIN labs l ON l.id = s.lab_id").Joins("JOIN users u ON u.id = s.user_id").Joins("JOIN images i ON i.id = s.image_id").
-		Select("s.*, u.username, l.slug AS lab_slug, l.title AS lab_title, i.slug AS image").Order("s.created_at DESC, s.id DESC")
+	return db.Table("sessions s").Joins("JOIN labs l ON l.id = s.lab_id").Joins("JOIN users u ON u.id = s.user_id").
+		Select("s.*, u.username, l.slug AS lab_slug, l.title AS lab_title").Order("s.created_at DESC, s.id DESC")
 }
 
 func (r repo) get(ctx context.Context, id string) (s Session, err error) {
@@ -104,8 +112,8 @@ func (r repo) get(ctx context.Context, id string) (s Session, err error) {
 	return s, found(err, "session")
 }
 
-func (r repo) live(ctx context.Context) (out []Session, err error) {
-	err = view(r.db.WithContext(ctx)).Where("s.state IN ?", live).Scan(&out).Error
+func (r repo) live(ctx context.Context, scopes ...func(*gorm.DB) *gorm.DB) (out []Session, err error) {
+	err = view(r.db.WithContext(ctx)).Where("s.state IN ?", live).Scopes(scopes...).Scan(&out).Error
 	return out, err
 }
 
@@ -118,15 +126,22 @@ func (r repo) history(ctx context.Context, userID int64, after string, limit int
 	return out, err
 }
 
-// teaches reports whether a classroom of the teacher has both the student and the lab.
-func (r repo) teaches(ctx context.Context, teacherID, studentID, labID int64) (ok bool, err error) {
-	err = r.db.WithContext(ctx).Raw(`SELECT EXISTS (
-		SELECT 1 FROM classroom_labs cl
-		JOIN classrooms cr ON cr.id = cl.classroom_id
-		JOIN classroom_members st ON st.classroom_id = cr.id AND st.user_id = ?
-		LEFT JOIN classroom_members t ON t.classroom_id = cr.id AND t.user_id = ? AND t.role = 'teacher'
-		WHERE cl.lab_id = ? AND (cr.owner_id = ? OR t.user_id IS NOT NULL))`, studentID, teacherID, labID, teacherID).Scan(&ok).Error
-	return ok, err
+// taught keeps the sessions s whose lab and user are both in a classroom of the teacher.
+func taught(teacherID int64) func(*gorm.DB) *gorm.DB {
+	return func(db *gorm.DB) *gorm.DB {
+		return db.Where(`EXISTS (
+			SELECT 1 FROM classroom_labs cl
+			JOIN classrooms cr ON cr.id = cl.classroom_id
+			JOIN classroom_members st ON st.classroom_id = cr.id AND st.user_id = s.user_id
+			LEFT JOIN classroom_members t ON t.classroom_id = cr.id AND t.user_id = ? AND t.role = 'teacher'
+			WHERE cl.lab_id = s.lab_id AND (cr.owner_id = ? OR t.user_id IS NOT NULL))`, teacherID, teacherID)
+	}
+}
+
+func (r repo) teaches(ctx context.Context, teacherID int64, sessionID string) (bool, error) {
+	var n int64
+	err := r.db.WithContext(ctx).Table("sessions s").Where("s.id = ?", sessionID).Scopes(taught(teacherID)).Count(&n).Error
+	return n > 0, err
 }
 
 func (r repo) checkSpec(ctx context.Context, labID, stepID int64) ([]byte, error) {

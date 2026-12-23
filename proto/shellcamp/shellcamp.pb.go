@@ -246,11 +246,13 @@ func (x *Limits) GetTmpfsMb() uint32 {
 type CreateRequest struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	SessionId string                 `protobuf:"bytes,1,opt,name=session_id,json=sessionId,proto3" json:"session_id,omitempty"`
-	Image     string                 `protobuf:"bytes,2,opt,name=image,proto3" json:"image,omitempty"` // digest-pinned image
+	Image     string                 `protobuf:"bytes,2,opt,name=image,proto3" json:"image,omitempty"` // name:version, "latest" without a version
 	Limits    *Limits                `protobuf:"bytes,3,opt,name=limits,proto3" json:"limits,omitempty"`
 	Profile   Profile                `protobuf:"varint,4,opt,name=profile,proto3,enum=shellcamp.Profile" json:"profile,omitempty"`
 	// Absolute deadline, enforced by the daemon as a safety net when api is down.
-	Deadline      *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=deadline,proto3" json:"deadline,omitempty"`
+	Deadline *timestamppb.Timestamp `protobuf:"bytes,5,opt,name=deadline,proto3" json:"deadline,omitempty"`
+	// Images below `image`, nearest first. Docker ignores them: its images carry their base.
+	BaseImages    []string `protobuf:"bytes,6,rep,name=base_images,json=baseImages,proto3" json:"base_images,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -316,6 +318,13 @@ func (x *CreateRequest) GetProfile() Profile {
 func (x *CreateRequest) GetDeadline() *timestamppb.Timestamp {
 	if x != nil {
 		return x.Deadline
+	}
+	return nil
+}
+
+func (x *CreateRequest) GetBaseImages() []string {
+	if x != nil {
+		return x.BaseImages
 	}
 	return nil
 }
@@ -1634,14 +1643,16 @@ const file_shellcamp_shellcamp_proto_rawDesc = "" +
 	"\n" +
 	"cpu_millis\x18\x02 \x01(\rR\tcpuMillis\x12\x12\n" +
 	"\x04pids\x18\x03 \x01(\rR\x04pids\x12\x19\n" +
-	"\btmpfs_mb\x18\x04 \x01(\rR\atmpfsMb\"\xd5\x01\n" +
+	"\btmpfs_mb\x18\x04 \x01(\rR\atmpfsMb\"\xf6\x01\n" +
 	"\rCreateRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\x12\x14\n" +
 	"\x05image\x18\x02 \x01(\tR\x05image\x12)\n" +
 	"\x06limits\x18\x03 \x01(\v2\x11.shellcamp.LimitsR\x06limits\x12,\n" +
 	"\aprofile\x18\x04 \x01(\x0e2\x12.shellcamp.ProfileR\aprofile\x126\n" +
-	"\bdeadline\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\bdeadline\"\x10\n" +
+	"\bdeadline\x18\x05 \x01(\v2\x1a.google.protobuf.TimestampR\bdeadline\x12\x1f\n" +
+	"\vbase_images\x18\x06 \x03(\tR\n" +
+	"baseImages\"\x10\n" +
 	"\x0eCreateResponse\"\x7f\n" +
 	"\vAttachStart\x12\x1d\n" +
 	"\n" +

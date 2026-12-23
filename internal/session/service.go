@@ -60,7 +60,6 @@ type Session struct {
 	LabSlug   string     `json:"lab_slug" gorm:"->"`
 	LabTitle  string     `json:"lab_title" gorm:"->"`
 	ImageID   int64      `json:"-"`
-	Image     string     `json:"-" gorm:"->"`
 	State     string     `json:"state"`
 	StartedAt *time.Time `json:"started_at"`
 	ExpiresAt time.Time  `json:"expires_at"`
@@ -94,7 +93,8 @@ func (s Session) usable() error {
 type Service struct {
 	// Image replaces the image of every lab when set, for development.
 	Image string
-	// shortcut: one profile and limits for every session, read them from the images table once it has them.
+	// Profile is for every session when set, for development.
+	// shortcut: otherwise an image named *-syslab gets syslab, and limits are the same for all; read both from the images table once it has them.
 	Profile pb.Profile
 
 	repo   repo
@@ -128,7 +128,7 @@ func (s *Service) start(ctx context.Context, a Actor, labID int64) (sess Session
 	if err := s.expire(ctx); err != nil { // one that reconcile did not get to yet must not stand in the way
 		return sess, false, err
 	}
-	sess = Session{UserID: a.ID, LabID: labID, ImageID: lab.ImageID, Image: lab.Image, State: starting, ExpiresAt: time.Now().Add(firstLife)}
+	sess = Session{UserID: a.ID, LabID: labID, ImageID: lab.ImageID, State: starting, ExpiresAt: time.Now().Add(firstLife)}
 	if created, err = s.repo.claim(ctx, &sess); err != nil {
 		return sess, false, err
 	}
@@ -148,17 +148,26 @@ func (s *Service) start(ctx context.Context, a Actor, labID int64) (sess Session
 // launch makes the sandbox of a starting session and marks it running. The
 // daemon ignores a repeated create, so it also finishes what a crashed api began.
 func (s *Service) launch(ctx context.Context, sess Session) error {
+	images, err := s.repo.images(ctx, sess.ImageID)
+	if err != nil {
+		return err // the row stays starting, reconcile finishes it
+	}
+	profile := s.Profile
+	if name, _, _ := strings.Cut(images[0], ":"); strings.HasSuffix(name, "-syslab") {
+		profile = pb.Profile_PROFILE_SYSLAB
+	}
 	if s.Image != "" {
-		sess.Image = s.Image
+		images = []string{s.Image}
 	}
 	cctx, cancel := context.WithTimeout(ctx, createTimeout)
 	defer cancel()
-	_, err := s.daemon.Create(cctx, &pb.CreateRequest{
-		SessionId: sess.ID,
-		Image:     sess.Image,
-		Profile:   s.Profile,
-		Limits:    &pb.Limits{MemoryMb: 256, CpuMillis: 1000, Pids: 256},
-		Deadline:  timestamppb.New(time.Now().Add(maxLife)),
+	_, err = s.daemon.Create(cctx, &pb.CreateRequest{
+		SessionId:  sess.ID,
+		Image:      images[0],
+		BaseImages: images[1:],
+		Profile:    profile,
+		Limits:     &pb.Limits{MemoryMb: 256, CpuMillis: 1000, Pids: 256},
+		Deadline:   timestamppb.New(time.Now().Add(maxLife)),
 	})
 	if err != nil {
 		log.Printf("create %s: %v", sess.ID, err)
@@ -223,7 +232,7 @@ func (s *Service) get(ctx context.Context, a Actor, id string) (Session, error) 
 		return sess, err
 	}
 	if !a.owns(sess) {
-		ok, err := s.repo.teaches(ctx, a.ID, sess.UserID, sess.LabID)
+		ok, err := s.repo.teaches(ctx, a.ID, id)
 		if err != nil {
 			return sess, err
 		}
@@ -235,12 +244,17 @@ func (s *Service) get(ctx context.Context, a Actor, id string) (Session, error) 
 	return sess, err
 }
 
-// Live is everyone's live sessions, newest first, for the admin pages: the
-// caller must have checked the role. The daemon's -max-sessions bounds it.
-func (s *Service) Live(ctx context.Context) ([]Session, error) { return s.repo.live(ctx) }
+// watchable is the live sessions the actor may watch, newest first: all for an
+// admin, those of their classes for a teacher. The daemon's -max-sessions bounds it.
+func (s *Service) watchable(ctx context.Context, a Actor) ([]Session, error) {
+	if a.Admin {
+		return s.repo.live(ctx)
+	}
+	return s.repo.live(ctx, taught(a.ID))
+}
 
-// Stop ends a session for its owner or an admin. Stopping an ended one is fine.
-func (s *Service) Stop(ctx context.Context, a Actor, id string) error {
+// stop ends a session for its owner or an admin. Stopping an ended one is fine.
+func (s *Service) stop(ctx context.Context, a Actor, id string) error {
 	sess, err := s.get(ctx, a, id)
 	if err != nil {
 		return err
