@@ -12,7 +12,7 @@ daemon: build
 	bin/shellcampd -driver docker -socket $(XDG_RUNTIME_DIR)/shellcamp/shellcampd.sock
 
 api: build
-	bin/api -db "$(DB_URL)" -daemon-socket $(XDG_RUNTIME_DIR)/shellcamp/shellcampd.sock
+	bin/api -dev-user admin -image alpine -db "$(DB_URL)" -daemon-socket $(XDG_RUNTIME_DIR)/shellcamp/shellcampd.sock
 
 # The database tests need make db-up first; each makes its own database and drops it.
 test:

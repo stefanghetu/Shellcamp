@@ -55,7 +55,7 @@ make daemon  # build and run shellcampd on $XDG_RUNTIME_DIR/shellcamp/shellcampd
 
 Sandboxes have no network by default. `bin/shellcampd -docker-network bridge` gives docker sandboxes internet through NAT (ping, apt, git); they can then also reach the host and the LAN, so keep it to dev machines.
 
-For a network lab: `docker build -t shellcamp-net images/net`, then `bin/api -image shellcamp-net -syslab`. syslab adds NET_ADMIN, so sessions can make links, addresses and routes in their own network namespace. The native driver blocks nftables for every profile: no firewall labs needed, and its kernel code has a record of escapes. `ip netns` also needs SYS_ADMIN, which only the native driver gives (docker has no user namespace to contain it).
+For a network lab: `docker build -t shellcamp-net images/net`, then `bin/api -dev-user admin -image shellcamp-net -syslab`. syslab adds NET_ADMIN, so sessions can make links, addresses and routes in their own network namespace. The native driver blocks nftables for every profile: no firewall labs needed, and its kernel code has a record of escapes. `ip netns` also needs SYS_ADMIN, which only the native driver gives (docker has no user namespace to contain it).
 
 With the daemon running, drive it by hand:
 
@@ -66,7 +66,9 @@ sc check s1 '{"checks":[{"portListening":{"port":80}}]}'
 sc rm s1
 ```
 
-Browser terminal: `make api` next to the daemon, open http://localhost:8080, press Start. No login yet, every request is the same dev user.
+Browser terminal: `make api` next to the daemon and a seeded database, open http://localhost:8080/play. There is no login yet: `-dev-user` makes every request that user, only on a loopback `-addr`; without it the session routes answer 401. `-image` replaces the image of every lab. Behind a real name, list it in `-host`: other Host headers are refused.
+
+Sessions last 1 h, extended by 15 min twice at most, and end after 15 min without a keystroke. The `sessions` table is the desired state: an api restart keeps them, and every 30 s api closes what is over or lost and destroys sandboxes without a live row.
 
 ### Native driver
 
@@ -100,7 +102,8 @@ Each sandbox is born in cgroup v2 `/sys/fs/cgroup/shellcamp-sandboxes/s-<id>` (m
 - `internal/sandbox/docker/`: the Docker driver, the fallback runtime
 - `internal/sandbox/checks/`: lab step checks, shared by every driver
 - `internal/daemon/`: the gRPC server: sessions, scrollback, deadlines
-- `internal/api/`: REST, the terminal WebSocket proxy, session policy
+- `internal/session/`: sessions: handlers, session policy, repository, the terminal WebSocket proxy, reconciliation
+- `internal/api/`: assembles the HTTP server
 - `web/player/`: the browser terminal page, embedded into api
 - `cmd/shellcampd/`, `cmd/sandboxctl/`, `cmd/shellcamp-init/`: the daemon, its dev CLI and the sandbox PID 1
 - `cmd/api/`: the api server
