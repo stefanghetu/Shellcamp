@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -585,6 +586,40 @@ true`)
 				t.Error("init has no threads")
 			}
 		})
+	}
+}
+
+// TestNativeLeaks creates and destroys $SHELLCAMP_CYCLES sandboxes (20 if
+// unset); newNative checks what is left at the end.
+func TestNativeLeaks(t *testing.T) {
+	d, _, _, _ := newNative(t)
+	cycles := 20
+	if v := os.Getenv("SHELLCAMP_CYCLES"); v != "" {
+		var err error
+		if cycles, err = strconv.Atoi(v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fds := func() int { e, _ := os.ReadDir("/proc/self/fd"); return len(e) }
+	ctx := context.Background()
+	before := 0
+	for i := range cycles {
+		if err := d.Create(ctx, sandbox.Spec{ID: "leak", Image: "alpine", Limits: testLimits}); err != nil {
+			t.Fatalf("cycle %d: %v", i, err)
+		}
+		// a daemon in the background must die with its sandbox
+		if _, _, err := d.RunScript(ctx, "leak", "sleep 9999 >/dev/null 2>&1 & echo x >/root/x"); err != nil {
+			t.Fatalf("cycle %d: %v", i, err)
+		}
+		if err := d.Destroy(ctx, "leak"); err != nil {
+			t.Fatalf("cycle %d: %v", i, err)
+		}
+		if i == 0 {
+			before = fds() // after the runtime opened its own
+		}
+	}
+	if n := fds(); n > before {
+		t.Errorf("%d fds after %d cycles, %d after the first", n, cycles, before)
 	}
 }
 
