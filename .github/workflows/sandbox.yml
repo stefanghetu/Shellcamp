@@ -8,6 +8,16 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    services:
+      db:
+        image: postgres:16
+        env:
+          POSTGRES_USER: shellcamp
+          POSTGRES_PASSWORD: shellcamp
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U shellcamp" --health-interval 2s --health-retries 20
+    env:
+      TEST_DB_URL: postgres://shellcamp:shellcamp@localhost:5432/shellcamp?sslmode=disable
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
