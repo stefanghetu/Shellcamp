@@ -1,0 +1,33 @@
+# Setup, once: useradd --system shellcamp (its group opens the socket).
+[Unit]
+Description=Shellcamp sandbox daemon
+
+[Service]
+ExecStart=/opt/shellcamp/bin/shellcampd -driver native -cgroup /sys/fs/cgroup/system.slice/%n
+Group=shellcamp
+Restart=on-failure
+RestartSec=2
+# SIGTERM to the daemon alone: it ends the sandboxes itself
+KillMode=mixed
+
+# the daemon in a leaf, the sandboxes' cgroups next to it, each with its own pids.max
+Delegate=cpu memory pids
+DelegateSubgroup=daemon
+TasksMax=infinity
+
+# the socket dir and the sandbox mounts, both gone at stop. No StateDirectory:
+# it would chown the images to Group=, and the daemon only reads them.
+RuntimeDirectory=shellcamp shellcamp-sandboxes
+RuntimeDirectoryMode=0750
+PrivateMounts=yes
+
+# The daemon needs root, clone, mount and cgroup writes. Left out on purpose:
+# Protect{KernelTunables,KernelLogs,ControlGroups,Proc} cover parts of /proc,
+# then the kernel refuses a sandbox its own; SystemCallFilter, Restrict* and
+# the like are seccomp, which every shell would inherit.
+ProtectSystem=strict
+ProtectHome=yes
+PrivateNetwork=yes
+
+[Install]
+WantedBy=multi-user.target

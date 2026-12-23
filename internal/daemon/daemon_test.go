@@ -315,6 +315,10 @@ func TestMaxSessionsBurst(t *testing.T) {
 	srv, d, c := setup(t, 5, 20)
 	release, _ := slowCreate(t, d, c, "")
 	time.AfterFunc(50*time.Millisecond, release) // the whole burst checks the limit while creates are in flight
+	if _, err := c.Create(t.Context(), &pb.CreateRequest{SessionId: "huge", Deadline: timestamppb.New(time.Now().Add(time.Hour)),
+		Limits: &pb.Limits{MemoryMb: 1 << 30, CpuMillis: 1, Pids: 1}}); status.Code(err) != codes.ResourceExhausted {
+		t.Errorf("a sandbox larger than the host = %v", err)
+	}
 	if got := createN(c, 20); got[codes.OK] != 5 || got[codes.ResourceExhausted] != 15 {
 		t.Fatalf("codes %v", got)
 	}

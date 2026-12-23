@@ -5,9 +5,13 @@ package daemon
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"log"
+	"math"
+	"os"
 	"regexp"
+	"strings"
 	"sync"
 	"time"
 
@@ -23,6 +27,7 @@ import (
 const (
 	setupTimeout  = time.Minute
 	statsInterval = 2 * time.Second
+	reserveMB     = 512 // of the host's memory, never given to a new sandbox
 )
 
 var validID = regexp.MustCompile(`^[a-z0-9-]{1,64}$`) // also names the container
@@ -138,6 +143,17 @@ func (s *Server) get(id string) (*session, error) {
 	return nil, status.Error(codes.NotFound, "unknown session")
 }
 
+// freeMB is the host's MemAvailable, unlimited where /proc does not say.
+func freeMB() uint64 {
+	b, _ := os.ReadFile("/proc/meminfo")
+	_, rest, _ := strings.Cut(string(b), "MemAvailable:")
+	var kb uint64
+	if _, err := fmt.Sscan(rest, &kb); err != nil {
+		return math.MaxUint64
+	}
+	return kb >> 10
+}
+
 func (s *Server) Create(ctx context.Context, req *pb.CreateRequest) (*pb.CreateResponse, error) {
 	l := req.GetLimits()
 	if !validID.MatchString(req.SessionId) || l.GetMemoryMb() == 0 || l.GetCpuMillis() == 0 || l.GetPids() == 0 ||
@@ -150,10 +166,11 @@ func (s *Server) Create(ctx context.Context, req *pb.CreateRequest) (*pb.CreateR
 		return nil, grpcErr(err)
 	}
 	defer unlock()
+	tight := freeMB() < uint64(l.MemoryMb)+reserveMB
 	s.mu.Lock()
 	closing := s.closing
 	_, exists := s.sessions[req.SessionId]
-	full := len(s.sessions)+s.reserved >= s.maxSessions
+	full := tight || len(s.sessions)+s.reserved >= s.maxSessions
 	if !closing && !exists && !full {
 		s.reserved++ // before the driver call, so a burst cannot overshoot maxSessions
 		s.creates.Add(1)
@@ -166,7 +183,7 @@ func (s *Server) Create(ctx context.Context, req *pb.CreateRequest) (*pb.CreateR
 		return &pb.CreateResponse{}, nil
 	}
 	if full {
-		return nil, status.Error(codes.ResourceExhausted, "session limit reached")
+		return nil, status.Error(codes.ResourceExhausted, "no room for another session")
 	}
 	var sess *session
 	defer func() { // the slot turns into the session, or frees on failure
@@ -189,6 +206,7 @@ func (s *Server) Create(ctx context.Context, req *pb.CreateRequest) (*pb.CreateR
 	spec := sandbox.Spec{
 		ID:       req.SessionId,
 		Image:    req.Image,
+		Base:     req.BaseImages,
 		Limits:   sandbox.Limits{MemoryMB: l.MemoryMb, CPUMillis: l.CpuMillis, Pids: l.Pids, TmpfsMB: l.TmpfsMb},
 		Deadline: req.Deadline.AsTime(),
 	}

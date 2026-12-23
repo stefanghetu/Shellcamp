@@ -58,6 +58,9 @@ func TestDriver(t *testing.T) {
 		t.Fatalf("List = %v, %v", ids, err)
 	}
 
+	if _, out, err := d.RunScript(ctx, id, "pwd"); err != nil || strings.TrimSpace(string(out)) != "/root" {
+		t.Fatalf("starts in %q, %v, want /root", out, err)
+	}
 	code, _, err := d.RunScript(ctx, id, "echo hi > /tmp/x && ln -s /tmp/x /tmp/link && (setsid nc -lk -p 8080 -e true </dev/null >/dev/null 2>&1 &) && sleep 0.3")
 	if err != nil || code != 0 {
 		t.Fatalf("RunScript = %d, %v", code, err)

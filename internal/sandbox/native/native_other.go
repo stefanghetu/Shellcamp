@@ -12,6 +12,6 @@ var errLinux = errors.New("native driver needs linux on amd64 or arm64")
 
 type Driver struct{ sandbox.Driver }
 
-func New(images, state, init string) (*Driver, error) { return nil, errLinux }
+func New(images, state, init, cgroup string) (*Driver, error) { return nil, errLinux }
 
 func Init() error { return errLinux }

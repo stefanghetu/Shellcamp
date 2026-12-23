@@ -34,6 +34,7 @@ const (
 	defaultTmpfsMB = 256
 	maxMsg         = 128     // agent messages are untrusted, a longer one ends the connection
 	maxFileSize    = 1 << 20 // ReadFile cap
+	maxCmdline     = 4 << 10 // per process: argv can be megabytes, shared by every fork
 	controllers    = "+cpu +memory +pids"
 )
 
@@ -49,9 +50,10 @@ type Driver struct {
 	boxes               map[string]*box
 }
 
-// New takes the image root, a directory for per-sandbox mounts and the
-// shellcamp-init binary.
-func New(images, state, init string) (*Driver, error) {
+// New takes the image root, a directory for per-sandbox mounts, the
+// shellcamp-init binary and the cgroup v2 dir its own cgroup goes in, which
+// must hold no processes unless it is the root.
+func New(images, state, init, cgroup string) (*Driver, error) {
 	if os.Geteuid() != 0 {
 		return nil, errors.New("native driver needs root")
 	}
@@ -76,8 +78,7 @@ func New(images, state, init string) (*Driver, error) {
 	if !validName.MatchString(name) {
 		return nil, fmt.Errorf("native: state dir %s does not make a cgroup name", state)
 	}
-	// shortcut: cgroup root fixed to /sys/fs/cgroup, add a flag when the daemon runs in a delegated systemd subtree.
-	d := &Driver{images: images, state: state, init: init, parent: filepath.Join("/sys/fs/cgroup", name), boxes: map[string]*box{}}
+	d := &Driver{images: images, state: state, init: init, parent: filepath.Join(cgroup, name), boxes: map[string]*box{}}
 	if err := os.MkdirAll(d.parent, 0o755); err != nil {
 		return nil, err
 	}
@@ -116,7 +117,7 @@ func New(images, state, init string) (*Driver, error) {
 }
 
 func (d *Driver) Create(ctx context.Context, s sandbox.Spec) error {
-	if !validName.MatchString(s.ID) || !validName.MatchString(s.Image) {
+	if !validName.MatchString(s.ID) {
 		return errors.New("native: bad id or image name")
 	}
 	if s.Limits.MemoryMB == 0 || s.Limits.CPUMillis == 0 || s.Limits.Pids == 0 {
@@ -163,22 +164,42 @@ func (d *Driver) settle(ctx context.Context, id string) (*box, error) {
 	}
 }
 
-func (d *Driver) create(ctx context.Context, s sandbox.Spec) (*box, error) {
-	lower := filepath.Join(d.images, s.Image)
-	fi, err := os.Stat(lower)
+// rootfs finds <images>/<name>/<version>/rootfs of name:version, "latest" without a version.
+func (d *Driver) rootfs(image string) (string, error) {
+	name, version, ok := strings.Cut(image, ":")
+	if !ok {
+		version = "latest"
+	}
+	if !validName.MatchString(name) || !validName.MatchString(version) {
+		return "", fmt.Errorf("native: invalid image %q", image)
+	}
+	dir := filepath.Join(d.images, name, version, "rootfs")
+	fi, err := os.Stat(dir)
 	if errors.Is(err, fs.ErrNotExist) {
-		return nil, fmt.Errorf("%w: image %s", sandbox.ErrNotFound, s.Image)
+		return "", fmt.Errorf("%w: image %s", sandbox.ErrNotFound, image)
 	}
 	if err != nil {
-		return nil, err
+		return "", err
 	}
 	if st, _ := fi.Sys().(*syscall.Stat_t); !fi.IsDir() || st == nil || st.Uid != hostID {
-		return nil, fmt.Errorf("native: image %s must be a directory owned by uid %d, see README", s.Image, hostID)
+		return "", fmt.Errorf("native: %s must be a directory owned by uid %d, see README", dir, hostID)
+	}
+	return dir, nil
+}
+
+func (d *Driver) create(ctx context.Context, s sandbox.Spec) (*box, error) {
+	var lower []string
+	for _, image := range append([]string{s.Image}, s.Base...) {
+		dir, err := d.rootfs(image)
+		if err != nil {
+			return nil, err
+		}
+		lower = append(lower, dir)
 	}
 	if err := d.teardown(ctx, s.ID, nil); err != nil { // leftovers of a failed Create
 		return nil, err
 	}
-	b, err := d.start(ctx, lower, s)
+	b, err := d.start(ctx, strings.Join(lower, ":"), s)
 	if err != nil {
 		return nil, errors.Join(err, d.teardown(context.WithoutCancel(ctx), s.ID, nil))
 	}
@@ -422,6 +443,8 @@ func (d *Driver) ReadFile(ctx context.Context, id, path string) ([]byte, error) 
 
 // readIn reads path as if root were /: symlinks and .. cannot leave root.
 // Mounts made inside the sandbox (proc, dev) are not seen, only its overlay.
+// What exists but is no regular file reads as empty, as on docker. Paths the
+// user can break (a file as a parent, a symlink loop) are missing, not errors.
 func readIn(root, path string) ([]byte, error) {
 	dir, err := unix.Open(root, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -432,6 +455,12 @@ func readIn(root, path string) ([]byte, error) {
 		Flags:   unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NONBLOCK, // a fifo must not block the daemon
 		Resolve: unix.RESOLVE_IN_ROOT | unix.RESOLVE_NO_MAGICLINKS,
 	})
+	if err == unix.ENXIO { // a socket
+		return nil, nil
+	}
+	if err == unix.ENOTDIR || err == unix.ELOOP {
+		err = unix.ENOENT
+	}
 	if err != nil {
 		return nil, &fs.PathError{Op: "open", Path: path, Err: err} // ENOENT matches fs.ErrNotExist
 	}
@@ -442,7 +471,7 @@ func readIn(root, path string) ([]byte, error) {
 		return nil, err
 	}
 	if !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s: not a regular file", path)
+		return nil, nil
 	}
 	return io.ReadAll(io.LimitReader(f, maxFileSize))
 }
@@ -464,9 +493,14 @@ func (d *Driver) Processes(ctx context.Context, id string) ([]sandbox.Process, e
 		if err != nil || pid == b.cmd.Process.Pid {
 			continue
 		}
-		cmd, err := os.ReadFile(filepath.Join("/proc", s, "cmdline"))
+		f, err := os.Open(filepath.Join("/proc", s, "cmdline"))
+		if err != nil {
+			continue // exited meanwhile
+		}
+		cmd, err := io.ReadAll(io.LimitReader(f, maxCmdline))
+		f.Close()
 		if err != nil || len(cmd) == 0 {
-			continue // exited meanwhile, or a zombie
+			continue // same, or a zombie
 		}
 		out = append(out, sandbox.Process{PID: pid, Cmdline: strings.TrimSpace(strings.ReplaceAll(string(cmd), "\x00", " "))})
 	}

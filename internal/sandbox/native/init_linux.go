@@ -235,7 +235,7 @@ func spawn(cols, rows uint32, shells map[int]bool) error {
 		sh = "/bin/bash"
 	}
 	pid, err := syscall.ForkExec(sh, []string{sh, "-l"}, &syscall.ProcAttr{
-		Dir:   "/",
+		Dir:   home(),
 		Env:   shellEnv,
 		Files: []uintptr{slave, slave, slave},
 		Sys:   &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0},
@@ -245,6 +245,14 @@ func spawn(cols, rows uint32, shells map[int]bool) error {
 	}
 	shells[pid] = true
 	return send(fmt.Appendf(nil, "pty %d", pid), unix.UnixRights(master))
+}
+
+// home is where shells and scripts start: $HOME, or / without one.
+func home() string {
+	if fi, err := os.Stat("/root"); err != nil || !fi.IsDir() {
+		return "/"
+	}
+	return "/root"
 }
 
 // run starts /bin/sh -c with the source read from src, in its own process
@@ -268,7 +276,7 @@ func run(src int, shells map[int]bool) error {
 	defer unix.Close(p[0])
 	// shortcut: source travels as an argv string, so it is capped by MAX_ARG_STRLEN (128 KiB) and E2BIG past it; feed it on a fd if checks grow that big.
 	pid, err := syscall.ForkExec("/bin/sh", []string{"/bin/sh", "-c", string(source)}, &syscall.ProcAttr{
-		Dir:   "/",
+		Dir:   home(),
 		Env:   shellEnv,
 		Files: []uintptr{uintptr(null), uintptr(p[1]), uintptr(p[1])},
 		Sys:   &syscall.SysProcAttr{Setsid: true},
@@ -355,10 +363,13 @@ func seccompFilter(syslab bool) ([]bpf.RawInstruction, error) {
 	for _, nr := range deny {
 		prog = append(prog, bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: nr, SkipTrue: 1}, eperm)
 	}
-	// no firewall labs: nf_tables (CVE-2024-1086) stays out of reach even with NET_ADMIN
+	// no firewall labs: nf_tables (CVE-2024-1086) stays out of reach even with NET_ADMIN.
+	// AF_VSOCK ignores network namespaces and reaches the hypervisor, AF_ALG is kernel crypto.
 	prog = append(prog,
-		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: unix.SYS_SOCKET, SkipTrue: 6},
+		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: unix.SYS_SOCKET, SkipTrue: 8},
 		bpf.LoadAbsolute{Off: 16, Size: 4}, // args[0], domain
+		bpf.JumpIf{Cond: bpf.JumpEqual, Val: unix.AF_VSOCK, SkipTrue: 4},
+		bpf.JumpIf{Cond: bpf.JumpEqual, Val: unix.AF_ALG, SkipTrue: 3},
 		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: unix.AF_NETLINK, SkipTrue: 3},
 		bpf.LoadAbsolute{Off: 32, Size: 4}, // args[2], protocol
 		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: unix.NETLINK_NETFILTER, SkipTrue: 1},
@@ -377,10 +388,11 @@ func seccompFilter(syslab bool) ([]bpf.RawInstruction, error) {
 }
 
 // harden confines the calling thread and what it forks: Docker's capability
-// bounding set, no_new_privs and the seccomp filter. All three are per
-// thread, so the caller locks its OS thread and spawns shells from it.
+// bounding set, no_new_privs and the seccomp filter. Caps are per thread, so
+// the caller locks its OS thread and spawns shells from it.
 // init's other threads keep full caps: dropping a thread's permitted set
-// would let the shells, with the same caps, ptrace it through /proc.
+// would let the shells, with the same caps, ptrace it through /proc. The
+// filter goes on all of them, because syslab's ptrace reaches init.
 func harden(syslab bool) error {
 	keep := dockerCaps
 	if syslab {
@@ -420,8 +432,9 @@ func harden(syslab bool) error {
 		f[i] = unix.SockFilter{Code: r.Op, Jt: r.Jt, Jf: r.Jf, K: r.K}
 	}
 	prog := unix.SockFprog{Len: uint16(len(f)), Filter: &f[0]}
-	if _, _, errno := unix.Syscall(unix.SYS_PRCTL, unix.PR_SET_SECCOMP, unix.SECCOMP_MODE_FILTER, uintptr(unsafe.Pointer(&prog))); errno != 0 {
-		return fmt.Errorf("seccomp: %w", errno)
+	// a positive return is a thread that could not be synced
+	if r, _, errno := unix.Syscall(unix.SYS_SECCOMP, unix.SECCOMP_SET_MODE_FILTER, unix.SECCOMP_FILTER_FLAG_TSYNC, uintptr(unsafe.Pointer(&prog))); errno != 0 || r != 0 {
+		return fmt.Errorf("seccomp: thread %d: %w", r, errno)
 	}
 	return nil
 }
