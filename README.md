@@ -70,6 +70,8 @@ Browser terminal: `make api` next to the daemon and a seeded database, open http
 
 `/live` lists the sessions running now, to watch read-only: all of them for an admin, who can also stop them, those of their classes for a teacher.
 
+`make labs` loads the runtime labs of `labs/runtime.sql` after `make seed`. They need the images `ubuntu-base:24.04` and, for the last two, `ubuntu-syslab:24.04` with strace. `SHELLCAMP_LABS=docker go test -run TestLabs ./internal/session` solves each of them in a real sandbox, with `TEST_DB_URL` set as in `make test`.
+
 Sessions last 1 h, extended by 15 min twice at most, and end after 15 min without a keystroke. The `sessions` table is the desired state: an api restart keeps them, and every 30 s api closes what is over or lost and destroys sandboxes without a live row.
 
 ### Native driver
@@ -120,5 +122,6 @@ sudo systemctl enable --now shellcampd shellcamp-api
 - `internal/session/`: sessions: handlers, session policy, repository, the terminal WebSocket proxy, reconciliation
 - `internal/api/`: assembles the HTTP server
 - `web/player/`: the browser terminal and the live sessions page, embedded into api
+- `labs/`: the labs about processes, signals, pipes, descriptors, memory, strace and namespaces
 - `cmd/shellcampd/`, `cmd/sandboxctl/`, `cmd/shellcamp-init/`: the daemon, its dev CLI and the sandbox PID 1
 - `cmd/api/`: the api server

@@ -1,4 +1,4 @@
-.PHONY: proto build daemon api test test-native tools db-up db-down migrate-up migrate-down migrate-new db-psql seed sqlc
+.PHONY: proto build daemon api test test-native tools db-up db-down migrate-up migrate-down migrate-new db-psql seed labs sqlc
 
 # Needs buf, protoc-gen-go and protoc-gen-go-grpc on PATH (make tools).
 proto:
@@ -51,6 +51,10 @@ db-psql:
 
 seed:
 	docker exec -i shellcamp-db psql -U shellcamp -d shellcamp -v ON_ERROR_STOP=1 < seed/seed.sql
+
+# The runtime labs, after make seed.
+labs:
+	docker exec -i shellcamp-db psql -U shellcamp -d shellcamp -v ON_ERROR_STOP=1 < labs/runtime.sql
 
 sqlc:
 	sqlc generate
