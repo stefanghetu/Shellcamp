@@ -780,3 +780,5 @@ func TestSeccompFilter(t *testing.T) {
 		}
 	}
 }
+			{unix.SYS_SOCKET, unix.AF_VSOCK, unix.SOCK_STREAM, 0, eperm},
+			{unix.SYS_SOCKET, unix.AF_ALG, unix.SOCK_SEQPACKET, 0, eperm},

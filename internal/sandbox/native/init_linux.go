@@ -355,10 +355,13 @@ func seccompFilter(syslab bool) ([]bpf.RawInstruction, error) {
 	for _, nr := range deny {
 		prog = append(prog, bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: nr, SkipTrue: 1}, eperm)
 	}
-	// no firewall labs: nf_tables (CVE-2024-1086) stays out of reach even with NET_ADMIN
+	// no firewall labs: nf_tables (CVE-2024-1086) stays out of reach even with NET_ADMIN.
+	// AF_VSOCK ignores network namespaces and reaches the hypervisor, AF_ALG is kernel crypto.
 	prog = append(prog,
-		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: unix.SYS_SOCKET, SkipTrue: 6},
+		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: unix.SYS_SOCKET, SkipTrue: 8},
 		bpf.LoadAbsolute{Off: 16, Size: 4}, // args[0], domain
+		bpf.JumpIf{Cond: bpf.JumpEqual, Val: unix.AF_VSOCK, SkipTrue: 4},
+		bpf.JumpIf{Cond: bpf.JumpEqual, Val: unix.AF_ALG, SkipTrue: 3},
 		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: unix.AF_NETLINK, SkipTrue: 3},
 		bpf.LoadAbsolute{Off: 32, Size: 4}, // args[2], protocol
 		bpf.JumpIf{Cond: bpf.JumpNotEqual, Val: unix.NETLINK_NETFILTER, SkipTrue: 1},
