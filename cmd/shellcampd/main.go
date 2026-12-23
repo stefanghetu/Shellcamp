@@ -28,16 +28,17 @@ func main() {
 	maxSessions := flag.Int("max-sessions", 50, "sessions allowed at once")
 	maxStarting := flag.Int("max-starting", 8, "sandbox starts allowed in flight at once")
 	images := flag.String("images", "/var/lib/shellcamp/images", "native: one unpacked rootfs per subdirectory")
+	cgroup := flag.String("cgroup", "/sys/fs/cgroup", "native: cgroup v2 directory for the sandboxes, the unit's own under systemd")
 	// shortcut: one network for every sandbox, choose it per lab once labs carry it.
 	network := flag.String("docker-network", "none", `docker: "none" or "bridge" (internet through NAT; also reaches the host and LAN)`)
 	flag.Parse()
-	if err := run(*socket, *driver, *images, *network, *maxSessions, *maxStarting); err != nil {
+	if err := run(*socket, *driver, *images, *cgroup, *network, *maxSessions, *maxStarting); err != nil {
 		log.Fatal(err)
 	}
 }
 
-func run(socket, driver, images, network string, maxSessions, maxStarting int) error {
-	d, err := newDriver(driver, images, network)
+func run(socket, driver, images, cgroup, network string, maxSessions, maxStarting int) error {
+	d, err := newDriver(driver, images, cgroup, network)
 	if err != nil {
 		return err
 	}
@@ -82,7 +83,7 @@ func run(socket, driver, images, network string, maxSessions, maxStarting int) e
 	return destroyAll() // sandboxes would outlive their deadline timers otherwise
 }
 
-func newDriver(driver, images, network string) (sandbox.Driver, error) {
+func newDriver(driver, images, cgroup, network string) (sandbox.Driver, error) {
 	switch driver {
 	case "docker":
 		return docker.New(network)
@@ -92,7 +93,7 @@ func newDriver(driver, images, network string) (sandbox.Driver, error) {
 			return nil, err
 		}
 		// not under the socket dir: sandboxes must traverse the state dir, never the socket's
-		return native.New(images, "/run/shellcamp-sandboxes", filepath.Join(filepath.Dir(exe), "shellcamp-init"))
+		return native.New(images, "/run/shellcamp-sandboxes", filepath.Join(filepath.Dir(exe), "shellcamp-init"), cgroup)
 	}
 	return nil, errors.New("unknown driver " + driver)
 }

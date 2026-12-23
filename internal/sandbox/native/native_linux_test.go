@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -152,6 +153,11 @@ func TestProtocol(t *testing.T) {
 
 	t2 := pty("pty 8")
 	defer t2.Close()
+	null, _ = os.Open("/dev/null")
+	defer null.Close()
+	for i := range 9 { // nobody asked: at most the one buffered reply is kept
+		send(fmt.Sprintf("pty %d", 100+i), int(null.Fd()))
+	}
 	send(strings.Repeat("x", maxMsg+1), -1) // too long: the daemon stops trusting init
 	if _, _, err := t2.Wait(ctx); !errors.Is(err, errInitGone) {
 		t.Fatalf("Wait after junk = %v", err)
@@ -160,6 +166,9 @@ func TestProtocol(t *testing.T) {
 	case <-b.dead:
 	case <-ctx.Done():
 		t.Fatal("reader still running after junk")
+	}
+	if len(b.shells) > 2 {
+		t.Errorf("%d terminals kept, want t2 and one reply", len(b.shells))
 	}
 }
 
@@ -339,34 +348,50 @@ func TestCreatePlaceholder(t *testing.T) {
 	}
 }
 
-// TestNative creates a real sandbox. Needs root and an image owned by uid
-// 100000 at $SHELLCAMP_IMAGES/alpine (default /var/lib/shellcamp/images), see README.
-func TestNative(t *testing.T) {
+var testLimits = sandbox.Limits{MemoryMB: 64, CPUMillis: 500, Pids: 64, TmpfsMB: 16}
+
+// newNative returns a driver of the test's own and fails the test if it leaves
+// a mount, a cgroup (so a process) or a state dir entry. Needs root and an
+// image owned by uid 100000 at $SHELLCAMP_IMAGES/alpine/latest/rootfs
+// (default /var/lib/shellcamp/images), see README.
+func newNative(t *testing.T) (d *Driver, images, state, exe string) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root")
 	}
-	images := os.Getenv("SHELLCAMP_IMAGES")
+	images = os.Getenv("SHELLCAMP_IMAGES")
 	if images == "" {
 		images = "/var/lib/shellcamp/images"
 	}
-	if _, err := os.Stat(filepath.Join(images, "alpine")); err != nil {
+	alpine := filepath.Join(images, "alpine")
+	if _, err := os.Stat(alpine); err != nil {
 		t.Skip("no alpine image:", err)
+	}
+	// next to alpine, layer:1 to go on top of it
+	images = t.TempDir()
+	layer := filepath.Join(images, "layer/1/rootfs")
+	if err := errors.Join(os.Symlink(alpine, filepath.Join(images, "alpine")), os.MkdirAll(filepath.Join(layer, "etc"), 0o755),
+		os.WriteFile(filepath.Join(layer, "etc/motd"), []byte("from the layer\n"), 0o644),
+		os.Chown(layer, hostID, hostID), os.Chown(filepath.Join(layer, "etc"), hostID, hostID)); err != nil {
+		t.Fatal(err)
 	}
 	exe, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("SHELLCAMP_TEST_INIT", "1") // inherited by init, see TestMain
-	state, err := os.MkdirTemp("", "shellcamp-native")
+	state, err = os.MkdirTemp("", "shellcamp-native")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
+		if mounts, err := os.ReadFile("/proc/self/mountinfo"); err != nil || strings.Contains(string(mounts), state) {
+			t.Errorf("mounts left under %s, %v", state, err)
+		}
 		if err := os.Remove(state); err != nil { // not RemoveAll: leftovers must fail the test
 			t.Error(err)
 		}
 	})
-	d, err := New(images, state, exe)
+	d, err = New(images, state, exe, "/sys/fs/cgroup")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -378,10 +403,16 @@ func TestNative(t *testing.T) {
 			t.Error(err)
 		}
 	})
+	return d, images, state, exe
+}
+
+// TestNative drives a real sandbox through its whole life.
+func TestNative(t *testing.T) {
+	d, images, state, exe := newNative(t)
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	id := "test-native"
-	spec := sandbox.Spec{ID: id, Image: "alpine", Limits: sandbox.Limits{MemoryMB: 64, CPUMillis: 500, Pids: 64, TmpfsMB: 16}}
+	spec := sandbox.Spec{ID: id, Image: "layer:1", Base: []string{"alpine"}, Limits: testLimits}
 	if err := d.Create(ctx, sandbox.Spec{ID: id, Image: "alpine"}); err == nil {
 		t.Fatal("Create without limits succeeded")
 	}
@@ -443,9 +474,9 @@ kill -ALRM 1; sleep 1; echo alive-$((3*3))
 			t.Errorf("no %q in %q", want, out)
 		}
 	}
-	term.Write([]byte("echo ok-$((6*7)) $(id -u) $(hostname) $(stty size); exit 3\n"))
+	term.Write([]byte("echo ok-$((6*7)) $(id -u) $(hostname) $(stty size) $(pwd); exit 3\n"))
 	all, _ := io.ReadAll(term) // ends with EIO once the shell is gone
-	if !strings.Contains(string(all), "ok-42 0 shellcamp 30 100") {
+	if !strings.Contains(string(all), "ok-42 0 shellcamp 30 100 /root") {
 		t.Fatalf("terminal output %q", all)
 	}
 	if code, oom, err := term.Wait(ctx); err != nil || code != 3 || oom {
@@ -453,8 +484,8 @@ kill -ALRM 1; sleep 1; echo alive-$((3*3))
 	}
 	term.Close()
 
-	if code, out, err := d.RunScript(ctx, id, "echo hi; exit 4"); err != nil || code != 4 || string(out) != "hi\n" {
-		t.Errorf("RunScript = %d, %q, %v; want 4, hi", code, out, err)
+	if code, out, err := d.RunScript(ctx, id, "pwd; cat /etc/motd; exit 4"); err != nil || code != 4 || string(out) != "/root\nfrom the layer\n" {
+		t.Errorf("RunScript = %d, %q, %v; want 4, /root and the layer's motd", code, out, err)
 	}
 	// confined like a shell, stdin empty, stderr in the output
 	_, status, err := d.RunScript(ctx, id, "grep -E 'CapBnd|NoNewPrivs|Seccomp:' /proc/self/status; cat; echo err >&2")
@@ -462,6 +493,18 @@ kill -ALRM 1; sleep 1; echo alive-$((3*3))
 		if err != nil || !strings.Contains(string(status), want) {
 			t.Errorf("no %q in script output %q, %v", want, status, err)
 		}
+	}
+	// a process cannot make the daemon hold megabytes of its argv
+	if _, _, err := d.RunScript(ctx, id, `sh -c 'sleep 9 #' $(head -c 100000 /dev/zero | tr '\0' b) >/dev/null 2>&1 &`); err != nil {
+		t.Error(err)
+	}
+	if !eventually(func() bool {
+		p, _ := d.Processes(ctx, id)
+		return slices.ContainsFunc(p, func(p sandbox.Process) bool {
+			return strings.Contains(p.Cmdline, " bbb") && len(p.Cmdline) <= maxCmdline
+		})
+	}) {
+		t.Error("no process with a cut command line")
 	}
 	if code, out, err := d.RunScript(ctx, id, "head -c 200000 /dev/zero | tr '\\0' a"); err != nil || code != 0 || len(out) != maxOutput {
 		t.Errorf("big output: %d, %d bytes, %v; want 0, %d bytes", code, len(out), err, maxOutput)
@@ -511,7 +554,7 @@ kill -ALRM 1; sleep 1; echo alive-$((3*3))
 		t.Errorf("Stats under fork bomb = %+v, %v", s, err)
 	}
 	// a restarted daemon tears down what the last one left
-	if d2, err := New(images, state, exe); err != nil || len(d2.boxes) != 0 {
+	if d2, err := New(images, state, exe, "/sys/fs/cgroup"); err != nil || len(d2.boxes) != 0 {
 		t.Fatalf("New over a live sandbox = %v", err)
 	}
 	if _, err := os.Stat(cg); !errors.Is(err, fs.ErrNotExist) {
@@ -530,12 +573,93 @@ kill -ALRM 1; sleep 1; echo alive-$((3*3))
 	if _, err := d.Spawn(ctx, id, 80, 24); !errors.Is(err, sandbox.ErrNotFound) {
 		t.Fatalf("Spawn after Destroy = %v", err)
 	}
-	mounts, err := os.ReadFile("/proc/self/mountinfo")
+}
+
+// TestNativeEscape looks, as root inside, for what each layer must hide or refuse.
+func TestNativeEscape(t *testing.T) {
+	d, _, state, _ := newNative(t)
+	for name, profile := range map[string]sandbox.Profile{"default": sandbox.ProfileDefault, "syslab": sandbox.ProfileSyslab} {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			if err := d.Create(ctx, sandbox.Spec{ID: name, Image: "alpine", Limits: testLimits, Profile: profile}); err != nil {
+				t.Fatal(err)
+			}
+			defer d.Destroy(context.Background(), name)
+			// a line of output is a hole
+			_, out, err := d.RunScript(ctx, name, `
+[ "$(tr -s ' ' </proc/self/uid_map)" = " 0 100000 65536" ] || echo "uid map: $(cat /proc/self/uid_map)"
+[ "$(cat /proc/self/cgroup)" = 0::/ ] || echo "cgroup path: $(cat /proc/self/cgroup)"
+[ "$(tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' ')" = lo ] || echo "network: $(cat /proc/net/dev)"
+[ $(ls -d /proc/[0-9]* | wc -l) -lt 9 ] || echo host processes
+[ -e `+state+` ] && echo host files
+for f in /proc/sysrq-trigger /proc/sys/kernel/core_pattern /proc/sys/vm/drop_caches; do (: >>$f) 2>/dev/null && echo opens $f for writing; done
+[ -s /proc/kcore ] && echo reads kcore
+mknod /root/disk b 8 0 2>/dev/null && echo device node
+dd if=/dev/zero of=/root/big bs=1M count=20 2>/dev/null && echo 20 MB on a 16 MB disk
+rm /root/big
+if mount -t cgroup2 c /mnt 2>/dev/null; then echo max 2>/dev/null >/mnt/memory.max && echo raised its limit; mkdir /mnt/x 2>/dev/null && echo made a cgroup
+elif [ `+name+` = syslab ]; then echo cannot mount; fi
+[ `+name+` = default ] && dd if=/proc/1/mem bs=1 count=1 2>&1 | grep -qv denied && echo init memory
+true`)
+			if len(out) != 0 || err != nil {
+				t.Errorf("%v\n%s", err, out)
+			}
+			// a shell that takes over init (syslab has ptrace) must stay under the filter
+			b, _ := d.box(name)
+			threads, _ := filepath.Glob(fmt.Sprintf("/proc/%d/task/*/status", b.cmd.Process.Pid))
+			for _, f := range threads {
+				if s, err := os.ReadFile(f); err != nil || !strings.Contains(string(s), "Seccomp:\t2") {
+					t.Errorf("%s has no seccomp filter, %v", f, err)
+				}
+			}
+			if len(threads) == 0 {
+				t.Error("init has no threads")
+			}
+		})
+	}
+}
+
+// TestNativeLeaks creates and destroys $SHELLCAMP_CYCLES sandboxes (20 if
+// unset); newNative checks what is left at the end. The sandboxes go in a
+// cgroup below the root, like a unit's delegated one.
+func TestNativeLeaks(t *testing.T) {
+	outer, images, state, exe := newNative(t)
+	d, err := New(images, state, exe, outer.parent)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(mounts), state) {
-		t.Fatalf("mounts left under %s", state)
+	defer func() {
+		if err := os.Remove(d.parent); err != nil {
+			t.Error(err)
+		}
+	}()
+	cycles := 20
+	if v := os.Getenv("SHELLCAMP_CYCLES"); v != "" {
+		if cycles, err = strconv.Atoi(v); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fds := func() int { e, _ := os.ReadDir("/proc/self/fd"); return len(e) }
+	ctx := context.Background()
+	before := 0
+	for i := range cycles {
+		if err := d.Create(ctx, sandbox.Spec{ID: "leak", Image: "alpine", Limits: testLimits}); err != nil {
+			t.Fatalf("cycle %d: %v", i, err)
+		}
+		// a daemon in the background must die with its sandbox
+		if _, _, err := d.RunScript(ctx, "leak", "sleep 9999 >/dev/null 2>&1 & echo x >/root/x"); err != nil {
+			t.Fatalf("cycle %d: %v", i, err)
+		}
+		if err := d.Destroy(ctx, "leak"); err != nil {
+			t.Fatalf("cycle %d: %v", i, err)
+		}
+		if i == 0 {
+			before = fds() // after the runtime opened its own
+		}
+	}
+	if n := fds(); n > before {
+		t.Errorf("%d fds after %d cycles, %d after the first", n, cycles, before)
 	}
 }
 
@@ -576,11 +700,13 @@ func TestReadIn(t *testing.T) {
 	os.WriteFile(filepath.Join(root, "etc/passwd"), []byte("inside\n"), 0o644)
 	os.WriteFile(filepath.Join(root, "big"), bytes.Repeat([]byte("x"), maxFileSize+10), 0o644)
 	unix.Mkfifo(filepath.Join(root, "fifo"), 0o644)
+	unix.Mknod(filepath.Join(root, "sock"), unix.S_IFSOCK|0o644, 0)
 	for link, target := range map[string]string{
 		"rel":         "../../etc/passwd",
 		"abs":         "/etc/passwd",
 		"etc/up":      "../../../../../../etc/passwd",
 		"etc/hop":     "/abs",
+		"loop":        "loop",
 		"etc/selfdir": "/proc/self/root/etc/passwd", // a magic link on the host, nothing here
 	} {
 		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
@@ -592,20 +718,17 @@ func TestReadIn(t *testing.T) {
 			t.Errorf("readIn(%q) = %q, %v; want the sandbox's file", p, got, err)
 		}
 	}
-	for _, p := range []string{"/missing", "/etc/selfdir", "/rel/x"} {
-		if _, err := readIn(root, p); !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, unix.ENOTDIR) {
+	for _, p := range []string{"/missing", "/etc/selfdir", "/rel/x", "/loop"} {
+		if _, err := readIn(root, p); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("readIn(%q) = %v, want not exist", p, err)
 		}
-	}
-	if _, err := readIn(root, "/missing"); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("missing file: %v must wrap fs.ErrNotExist", err)
 	}
 	if got, err := readIn(root, "/big"); err != nil || len(got) != maxFileSize {
 		t.Errorf("big file: %d bytes, %v; want the cap", len(got), err)
 	}
-	for _, p := range []string{"/fifo", "/etc"} { // a fifo would block forever
-		if _, err := readIn(root, p); err == nil {
-			t.Errorf("readIn(%q) succeeded", p)
+	for _, p := range []string{"/fifo", "/etc", "/sock"} { // exist without text; a fifo must not block
+		if got, err := readIn(root, p); err != nil || len(got) != 0 {
+			t.Errorf("readIn(%q) = %q, %v; want empty", p, got, err)
 		}
 	}
 }
@@ -683,6 +806,8 @@ func TestSeccompFilter(t *testing.T) {
 			{unix.SYS_SOCKET, unix.AF_NETLINK, unix.SOCK_RAW, unix.NETLINK_NETFILTER, eperm},
 			{unix.SYS_SOCKET, unix.AF_NETLINK, unix.SOCK_RAW, unix.NETLINK_ROUTE, allow},  // ip link, ip route
 			{unix.SYS_SOCKET, unix.AF_INET, unix.SOCK_RAW, unix.NETLINK_NETFILTER, allow}, // ping's raw socket, protocol 12 is PUP
+			{unix.SYS_SOCKET, unix.AF_VSOCK, unix.SOCK_STREAM, 0, eperm},
+			{unix.SYS_SOCKET, unix.AF_ALG, unix.SOCK_SEQPACKET, 0, eperm},
 		} {
 			if got := run(auditArch, c.nr, c.a0, c.a1, c.a2); got != c.want {
 				t.Errorf("syslab=%v nr %d(%d, %d, %d) = %#x, want %#x", syslab, c.nr, c.a0, c.a1, c.a2, got, c.want)

@@ -70,15 +70,15 @@ Browser terminal: `make api` next to the daemon, open http://localhost:8080, pre
 
 ### Native driver
 
-Needs root. Images live under `-images` (default `/var/lib/shellcamp/images`), one unpacked rootfs per directory, owned by uid 100000 (root inside; host 100000-165535 maps to 0-65535). Make `alpine` from Docker (util-linux >= 2.39 and the `uidmap` package; tar complains about device nodes, fine as long as `bin/busybox` exists after):
+Needs root. Images live under `-images` (default `/var/lib/shellcamp/images`), each unpacked in `<name>/<version>/rootfs`, owned by uid 100000 (root inside; host 100000-165535 maps to 0-65535). `create` takes `name:version`, `latest` without a version, and the images below it, stacked with overlayfs; a layer can be a full rootfs or only the difference, as an overlayfs upper directory leaves it. The docker driver takes the same names as tags, with the base inside. Make `alpine` from Docker (util-linux >= 2.39 and the `uidmap` package):
 
 ```
 sudo apt-get install -y uidmap
 grep -q '^root:100000:65536$' /etc/subuid || echo root:100000:65536 | sudo tee -a /etc/subuid /etc/subgid
-sudo install -d -o 100000 -g 100000 /var/lib/shellcamp/images/alpine
+sudo install -d -o 100000 -g 100000 /var/lib/shellcamp/images/alpine/latest/rootfs
 c=$(docker create alpine)
 docker export $c | sudo unshare --map-users=0:100000:65536 --map-groups=0:100000:65536 \
-  --setuid 0 --setgid 0 tar -x -C /var/lib/shellcamp/images/alpine
+  --setuid 0 --setgid 0 tar -x --exclude='dev/*' -C /var/lib/shellcamp/images/alpine/latest/rootfs
 docker rm $c
 ```
 
@@ -90,7 +90,17 @@ sudo unshare -m --propagation private bin/shellcampd -driver native
 sudo bin/sandboxctl create s1 && sudo bin/sandboxctl attach s1
 ```
 
-Each sandbox is born in cgroup v2 `/sys/fs/cgroup/shellcamp-sandboxes/s-<id>` (memory without swap, pids, cpu). The daemon must not sit in `shellcamp-sandboxes/` or above it in a cgroup it delegates: under systemd use `Delegate=yes` and a leaf of its own subtree (`DelegateSubgroup=`). On start it destroys leftovers of a crashed run. Shells run as root inside with Docker's default capabilities, `no_new_privs` and a seccomp filter denying mount, namespaces, ptrace, bpf, io_uring, keyrings, kexec and modules; the syslab profile keeps `SYS_ADMIN` and `SYS_PTRACE` and allows mount, namespaces and ptrace. Script checks are not there yet on native.
+Each sandbox is born in cgroup v2 `/sys/fs/cgroup/shellcamp-sandboxes/s-<id>` (memory without swap, pids, cpu). `-cgroup` moves that below another directory, which must hold no processes. On start it destroys leftovers of a crashed run. How sandboxes are confined, and the known limits: [SANDBOX.md](SANDBOX.md).
+
+Under systemd (>= 254), with the binaries in `/opt/shellcamp/bin` and the image above:
+
+```
+sudo useradd --system shellcamp
+echo fs.inotify.max_user_instances=1048576 | sudo tee /etc/sysctl.d/60-shellcamp.conf && sudo sysctl --system  # see SANDBOX.md
+sudo cp deploy/shellcampd.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now shellcampd
+```
 
 ## Layout
 
@@ -99,6 +109,7 @@ Each sandbox is born in cgroup v2 `/sys/fs/cgroup/shellcamp-sandboxes/s-<id>` (m
 - `internal/sandbox/native/`: the native driver and shellcamp-init's agent
 - `internal/sandbox/docker/`: the Docker driver, the fallback runtime
 - `internal/sandbox/checks/`: lab step checks, shared by every driver
+- `deploy/`: the systemd unit of the daemon
 - `internal/daemon/`: the gRPC server: sessions, scrollback, deadlines
 - `internal/api/`: REST, the terminal WebSocket proxy, session policy
 - `web/player/`: the browser terminal page, embedded into api
