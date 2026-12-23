@@ -423,6 +423,8 @@ func (d *Driver) ReadFile(ctx context.Context, id, path string) ([]byte, error) 
 
 // readIn reads path as if root were /: symlinks and .. cannot leave root.
 // Mounts made inside the sandbox (proc, dev) are not seen, only its overlay.
+// What exists but is no regular file reads as empty, as on docker. Paths the
+// user can break (a file as a parent, a symlink loop) are missing, not errors.
 func readIn(root, path string) ([]byte, error) {
 	dir, err := unix.Open(root, unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
 	if err != nil {
@@ -433,6 +435,12 @@ func readIn(root, path string) ([]byte, error) {
 		Flags:   unix.O_RDONLY | unix.O_CLOEXEC | unix.O_NONBLOCK, // a fifo must not block the daemon
 		Resolve: unix.RESOLVE_IN_ROOT | unix.RESOLVE_NO_MAGICLINKS,
 	})
+	if err == unix.ENXIO { // a socket
+		return nil, nil
+	}
+	if err == unix.ENOTDIR || err == unix.ELOOP {
+		err = unix.ENOENT
+	}
 	if err != nil {
 		return nil, &fs.PathError{Op: "open", Path: path, Err: err} // ENOENT matches fs.ErrNotExist
 	}
@@ -443,7 +451,7 @@ func readIn(root, path string) ([]byte, error) {
 		return nil, err
 	}
 	if !fi.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s: not a regular file", path)
+		return nil, nil
 	}
 	return io.ReadAll(io.LimitReader(f, maxFileSize))
 }
@@ -472,7 +480,7 @@ func (d *Driver) Processes(ctx context.Context, id string) ([]sandbox.Process, e
 		cmd, err := io.ReadAll(io.LimitReader(f, maxCmdline))
 		f.Close()
 		if err != nil || len(cmd) == 0 {
-			continue // exited meanwhile, or a zombie
+			continue // same, or a zombie
 		}
 		out = append(out, sandbox.Process{PID: pid, Cmdline: strings.TrimSpace(strings.ReplaceAll(string(cmd), "\x00", " "))})
 	}

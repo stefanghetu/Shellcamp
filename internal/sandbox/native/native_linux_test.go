@@ -680,11 +680,13 @@ func TestReadIn(t *testing.T) {
 	os.WriteFile(filepath.Join(root, "etc/passwd"), []byte("inside\n"), 0o644)
 	os.WriteFile(filepath.Join(root, "big"), bytes.Repeat([]byte("x"), maxFileSize+10), 0o644)
 	unix.Mkfifo(filepath.Join(root, "fifo"), 0o644)
+	unix.Mknod(filepath.Join(root, "sock"), unix.S_IFSOCK|0o644, 0)
 	for link, target := range map[string]string{
 		"rel":         "../../etc/passwd",
 		"abs":         "/etc/passwd",
 		"etc/up":      "../../../../../../etc/passwd",
 		"etc/hop":     "/abs",
+		"loop":        "loop",
 		"etc/selfdir": "/proc/self/root/etc/passwd", // a magic link on the host, nothing here
 	} {
 		if err := os.Symlink(target, filepath.Join(root, link)); err != nil {
@@ -696,20 +698,17 @@ func TestReadIn(t *testing.T) {
 			t.Errorf("readIn(%q) = %q, %v; want the sandbox's file", p, got, err)
 		}
 	}
-	for _, p := range []string{"/missing", "/etc/selfdir", "/rel/x"} {
-		if _, err := readIn(root, p); !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, unix.ENOTDIR) {
+	for _, p := range []string{"/missing", "/etc/selfdir", "/rel/x", "/loop"} {
+		if _, err := readIn(root, p); !errors.Is(err, fs.ErrNotExist) {
 			t.Errorf("readIn(%q) = %v, want not exist", p, err)
 		}
-	}
-	if _, err := readIn(root, "/missing"); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("missing file: %v must wrap fs.ErrNotExist", err)
 	}
 	if got, err := readIn(root, "/big"); err != nil || len(got) != maxFileSize {
 		t.Errorf("big file: %d bytes, %v; want the cap", len(got), err)
 	}
-	for _, p := range []string{"/fifo", "/etc"} { // a fifo would block forever
-		if _, err := readIn(root, p); err == nil {
-			t.Errorf("readIn(%q) succeeded", p)
+	for _, p := range []string{"/fifo", "/etc", "/sock"} { // exist without text; a fifo must not block
+		if got, err := readIn(root, p); err != nil || len(got) != 0 {
+			t.Errorf("readIn(%q) = %q, %v; want empty", p, got, err)
 		}
 	}
 }
@@ -787,6 +786,8 @@ func TestSeccompFilter(t *testing.T) {
 			{unix.SYS_SOCKET, unix.AF_NETLINK, unix.SOCK_RAW, unix.NETLINK_NETFILTER, eperm},
 			{unix.SYS_SOCKET, unix.AF_NETLINK, unix.SOCK_RAW, unix.NETLINK_ROUTE, allow},  // ip link, ip route
 			{unix.SYS_SOCKET, unix.AF_INET, unix.SOCK_RAW, unix.NETLINK_NETFILTER, allow}, // ping's raw socket, protocol 12 is PUP
+			{unix.SYS_SOCKET, unix.AF_VSOCK, unix.SOCK_STREAM, 0, eperm},
+			{unix.SYS_SOCKET, unix.AF_ALG, unix.SOCK_SEQPACKET, 0, eperm},
 		} {
 			if got := run(auditArch, c.nr, c.a0, c.a1, c.a2); got != c.want {
 				t.Errorf("syslab=%v nr %d(%d, %d, %d) = %#x, want %#x", syslab, c.nr, c.a0, c.a1, c.a2, got, c.want)
@@ -800,5 +801,3 @@ func TestSeccompFilter(t *testing.T) {
 		}
 	}
 }
-			{unix.SYS_SOCKET, unix.AF_VSOCK, unix.SOCK_STREAM, 0, eperm},
-			{unix.SYS_SOCKET, unix.AF_ALG, unix.SOCK_SEQPACKET, 0, eperm},
