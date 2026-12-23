@@ -6,10 +6,17 @@ INSERT INTO users (username, email, password_hash, display_name, role)
 VALUES ('admin', 'admin@shellcamp.local', '!', 'Admin', 'admin')
 ON CONFLICT DO NOTHING;
 
---temporary values, still need to agree on slug/version/rootfs_path with stefan
+--images live in /var/lib/shellcamp/images/<slug>/<version>/rootfs, the layout the runtime reads
 INSERT INTO images (slug, version, description, rootfs_path, status)
 VALUES ('ubuntu-base', '24.04', 'Ubuntu 24.04 base rootfs',
         '/var/lib/shellcamp/images/ubuntu-base/24.04/rootfs', 'ready')
+ON CONFLICT DO NOTHING;
+
+--syslab is a layer on top of ubuntu-base (strace and friends), a slug ending in -syslab gets the syslab profile
+INSERT INTO images (slug, version, description, base_image_id, rootfs_path, status)
+SELECT 'ubuntu-syslab', '24.04', 'ubuntu-base plus strace, for the system labs',
+       b.id, '/var/lib/shellcamp/images/ubuntu-syslab/24.04/rootfs', 'ready'
+FROM images b WHERE b.slug = 'ubuntu-base' AND b.version = '24.04'
 ON CONFLICT DO NOTHING;
 
 INSERT INTO categories (slug, name, sort_order) VALUES
