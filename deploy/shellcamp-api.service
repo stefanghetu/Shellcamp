@@ -8,7 +8,7 @@ After=network.target postgresql.service shellcampd.service
 EnvironmentFile=/etc/shellcamp/api.env
 ExecStart=/opt/shellcamp/bin/api -db= -daemon-socket /run/shellcamp/shellcampd.sock
 User=shellcamp
-# it exits when postgres or the daemon is not up yet
+# it exits when postgres is not up yet
 Restart=on-failure
 RestartSec=5
 
