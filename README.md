@@ -92,7 +92,19 @@ sudo unshare -m --propagation private bin/shellcampd -driver native
 sudo bin/sandboxctl create s1 && sudo bin/sandboxctl attach s1
 ```
 
-Each sandbox is born in cgroup v2 `/sys/fs/cgroup/shellcamp-sandboxes/s-<id>` (memory without swap, pids, cpu). The daemon must not sit in `shellcamp-sandboxes/` or above it in a cgroup it delegates: under systemd use `Delegate=yes` and a leaf of its own subtree (`DelegateSubgroup=`). On start it destroys leftovers of a crashed run. Shells run as root inside with Docker's default capabilities, `no_new_privs` and a seccomp filter denying mount, namespaces, ptrace, bpf, io_uring, keyrings, kexec and modules; the syslab profile keeps `SYS_ADMIN` and `SYS_PTRACE` and allows mount, namespaces and ptrace. Script checks are not there yet on native.
+Each sandbox is born in cgroup v2 `/sys/fs/cgroup/shellcamp-sandboxes/s-<id>` (memory without swap, pids, cpu). `-cgroup` moves that below another directory, which must hold no processes. On start it destroys leftovers of a crashed run. How sandboxes are confined, and the known limits: [SANDBOX.md](SANDBOX.md).
+
+Under systemd (>= 254), with the binaries in `/opt/shellcamp/bin`, the image above and a database owned by `shellcamp`:
+
+```
+sudo useradd --system shellcamp
+sudo install -d /etc/shellcamp
+printf 'PGHOST=/run/postgresql\nPGDATABASE=shellcamp\n' | sudo tee /etc/shellcamp/api.env
+echo fs.inotify.max_user_instances=1048576 | sudo tee /etc/sysctl.d/60-shellcamp.conf && sudo sysctl --system  # see SANDBOX.md
+sudo cp deploy/*.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now shellcampd shellcamp-api
+```
 
 ## Layout
 
@@ -101,6 +113,7 @@ Each sandbox is born in cgroup v2 `/sys/fs/cgroup/shellcamp-sandboxes/s-<id>` (m
 - `internal/sandbox/native/`: the native driver and shellcamp-init's agent
 - `internal/sandbox/docker/`: the Docker driver, the fallback runtime
 - `internal/sandbox/checks/`: lab step checks, shared by every driver
+- `deploy/`: systemd units for the daemon and the api
 - `internal/daemon/`: the gRPC server: sessions, scrollback, deadlines
 - `internal/session/`: sessions: handlers, session policy, repository, the terminal WebSocket proxy, reconciliation
 - `internal/api/`: assembles the HTTP server
