@@ -10,13 +10,11 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/ursus161/shellcamp/internal/api"
-	"github.com/ursus161/shellcamp/internal/db"
-	"github.com/ursus161/shellcamp/internal/lab"
 	pb "github.com/ursus161/shellcamp/proto/shellcamp"
 	"github.com/ursus161/shellcamp/web/player"
 )
@@ -28,8 +26,14 @@ func main() {
 	image := flag.String("image", "alpine", "image for every session")
 	syslab := flag.Bool("syslab", false, "syslab profile for every session: ptrace, mounts, namespaces, network admin")
 	flag.Parse()
-	gdb, err := db.Open(*dbURL)
+	// one pool for the whole api, pgx keeps a few connections open and reuses them
+	pool, err := pgxpool.New(context.Background(), *dbURL)
 	if err != nil {
+		log.Fatal(err)
+	}
+	defer pool.Close()
+	// New does not connect yet, ping so a wrong url fails at start and not on the first request
+	if err := pool.Ping(context.Background()); err != nil {
 		log.Fatalf("connect to postgres: %v", err)
 	}
 	conn, err := grpc.NewClient("unix:"+*socket, grpc.WithTransportCredentials(insecure.NewCredentials()))
@@ -41,9 +45,6 @@ func main() {
 	srv.Image = *image
 	if *syslab {
 		srv.Profile = pb.Profile_PROFILE_SYSLAB
-	}
-	srv.Routes = []func(*gin.RouterGroup){
-		lab.NewHandler(lab.NewService(lab.NewRepository(gdb))).Register,
 	}
 	// adopt before serving: a reconcile with no sessions would destroy every sandbox
 	if err := srv.Reconcile(context.Background(), true); err != nil {

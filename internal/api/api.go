@@ -44,11 +44,6 @@ type Server struct {
 	Image   string
 	Profile pb.Profile
 
-	// Auth sets the caller of each /api/v1 request, nil leaves everyone a guest.
-	Auth gin.HandlerFunc
-	// Routes are the other packages' routes, registered on /api/v1.
-	Routes []func(*gin.RouterGroup)
-
 	daemon  pb.SandboxServiceClient
 	tickets sync.Map // value string -> ticket
 
@@ -66,12 +61,6 @@ func (s *Server) Handler(index []byte) http.Handler {
 	r.Use(loopbackHost)
 	r.GET("/", func(c *gin.Context) { c.Data(http.StatusOK, "text/html; charset=utf-8", index) })
 	v1 := r.Group("/api/v1")
-	if s.Auth != nil {
-		v1.Use(s.Auth)
-	}
-	for _, register := range s.Routes {
-		register(v1)
-	}
 	v1.POST("/labs/:id/sessions", s.create)
 	v1.POST("/sessions/:id/ticket", s.ticket)
 	v1.GET("/sessions/:id/terminal", s.terminal)
@@ -80,7 +69,7 @@ func (s *Server) Handler(index []byte) http.Handler {
 }
 
 func errJSON(c *gin.Context, code int, msg string) {
-	c.AbortWithStatusJSON(code, gin.H{"error": gin.H{"code": strings.ToLower(strings.ReplaceAll(http.StatusText(code), " ", "_")), "message": msg}})
+	c.AbortWithStatusJSON(code, gin.H{"error": msg})
 }
 
 // loopbackHost rejects any Host but loopback: with DNS rebinding a page on

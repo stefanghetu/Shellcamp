@@ -3,16 +3,16 @@ package testdb
 
 import (
 	"crypto/rand"
-	"io/fs"
 	"net/url"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
 	"gorm.io/gorm"
 
 	"github.com/ursus161/shellcamp/internal/db"
-	"github.com/ursus161/shellcamp/migrations"
 )
 
 // New makes an empty database and drops it after the test. It needs
@@ -41,12 +41,13 @@ func New(t testing.TB) *gorm.DB {
 		exec(t, admin, "DROP DATABASE "+name+" WITH (FORCE)")
 		closeDB(admin)
 	})
-	files, err := fs.Glob(migrations.FS, "*.up.sql") // sorted
-	if err != nil {
-		t.Fatal(err)
+	_, self, _, _ := runtime.Caller(0)
+	files, err := filepath.Glob(filepath.Join(filepath.Dir(self), "../../migrations/*.up.sql")) // sorted
+	if err != nil || len(files) == 0 {
+		t.Fatalf("no migrations: %v", err)
 	}
 	for _, f := range files {
-		sql, err := migrations.FS.ReadFile(f)
+		sql, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatal(err)
 		}

@@ -1,4 +1,4 @@
-// Package db opens PostgreSQL.
+// Package db opens PostgreSQL through GORM, for the packages that use it.
 package db
 
 import (
