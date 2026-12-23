@@ -112,17 +112,19 @@ func (r repo) get(ctx context.Context, id string) (s Session, err error) {
 	return s, found(err, "session")
 }
 
-func (r repo) live(ctx context.Context, scopes ...func(*gorm.DB) *gorm.DB) (out []Session, err error) {
-	err = view(r.db.WithContext(ctx)).Where("s.state IN ?", live).Scopes(scopes...).Scan(&out).Error
+func (r repo) live(ctx context.Context, scopes ...func(*gorm.DB) *gorm.DB) ([]Session, error) {
+	out := []Session{} // [] in the json, not null
+	err := view(r.db.WithContext(ctx)).Where("s.state IN ?", live).Scopes(scopes...).Scan(&out).Error
 	return out, err
 }
 
-func (r repo) history(ctx context.Context, userID int64, after string, limit int) (out []Session, err error) {
+func (r repo) history(ctx context.Context, userID int64, after string, limit int) ([]Session, error) {
+	out := []Session{} // [] in the json, not null
 	db := view(r.db.WithContext(ctx)).Where("s.user_id = ?", userID)
 	if after != "" {
 		db = db.Where("(s.created_at, s.id) < (SELECT created_at, id FROM sessions WHERE id = ?)", after)
 	}
-	err = db.Limit(limit).Scan(&out).Error
+	err := db.Limit(limit).Scan(&out).Error
 	return out, err
 }
 

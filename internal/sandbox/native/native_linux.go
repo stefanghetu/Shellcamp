@@ -33,7 +33,6 @@ const (
 	idCount        = 65536
 	defaultTmpfsMB = 256
 	maxMsg         = 128     // agent messages are untrusted, a longer one ends the connection
-	maxFileSize    = 1 << 20 // ReadFile cap
 	maxCmdline     = 4 << 10 // per process: argv can be megabytes, shared by every fork
 	controllers    = "+cpu +memory +pids"
 )
@@ -62,13 +61,7 @@ func New(images, state, init, cgroup string) (*Driver, error) {
 	}
 	// init runs as the sandbox's root (host 100000, see Credential in start)
 	// and chdirs into its root by path after the clone: group 100000 passes
-	if err := os.MkdirAll(state, 0o710); err != nil {
-		return nil, err
-	}
-	if err := os.Chown(state, 0, hostID); err != nil {
-		return nil, err
-	}
-	if err := os.Chmod(state, 0o710); err != nil {
+	if err := errors.Join(os.MkdirAll(state, 0o710), os.Chown(state, 0, hostID), os.Chmod(state, 0o710)); err != nil {
 		return nil, err
 	}
 	// one cgroup per state dir: New destroys what it finds there, so another
@@ -90,27 +83,21 @@ func New(images, state, init, cgroup string) (*Driver, error) {
 		}
 	}
 	// a crashed run's sandboxes, so List starts clean
-	var ids []string
-	for _, dir := range []string{d.state, d.parent} {
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	for dir, prefix := range map[string]string{d.state: "", d.parent: "s-"} {
 		ents, err := os.ReadDir(dir)
 		if err != nil {
 			return nil, err
 		}
 		for _, e := range ents {
-			id, ok := e.Name(), true
-			if dir != d.state {
-				id, ok = strings.CutPrefix(id, "s-")
+			id, ok := strings.CutPrefix(e.Name(), prefix)
+			if !ok || !e.IsDir() || !validName.MatchString(id) {
+				continue
 			}
-			if ok && e.IsDir() && validName.MatchString(id) && !slices.Contains(ids, id) {
-				ids = append(ids, id)
+			if err := d.teardown(ctx, id, nil); err != nil {
+				return nil, err
 			}
-		}
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	for _, id := range ids {
-		if err := d.teardown(ctx, id, nil); err != nil {
-			return nil, err
 		}
 	}
 	return d, nil
@@ -119,9 +106,6 @@ func New(images, state, init, cgroup string) (*Driver, error) {
 func (d *Driver) Create(ctx context.Context, s sandbox.Spec) error {
 	if !validName.MatchString(s.ID) {
 		return errors.New("native: bad id or image name")
-	}
-	if s.Limits.MemoryMB == 0 || s.Limits.CPUMillis == 0 || s.Limits.Pids == 0 {
-		return errors.New("sandbox: memory, cpu and pids limits must be set") // same rule as docker
 	}
 	d.mu.Lock()
 	if b, err := d.settle(ctx, s.ID); err != nil || b != nil {
@@ -416,8 +400,7 @@ func (d *Driver) Stats(ctx context.Context, id string) (sandbox.Stats, error) {
 	return sandbox.Stats{CPUUsageUsec: cpu, MemoryBytes: mem, Pids: uint32(pids)}, err
 }
 
-// cgValue reads key from a flat keyed cgroup file ("key value" lines), or
-// the whole file as one number when key is "".
+// cgValue reads key from a cgroup file, or the whole file as one number when key is "".
 func cgValue(path, key string) (uint64, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -426,12 +409,7 @@ func cgValue(path, key string) (uint64, error) {
 	if key == "" {
 		return strconv.ParseUint(strings.TrimSpace(string(data)), 10, 64)
 	}
-	for line := range strings.Lines(string(data)) {
-		if f := strings.Fields(line); len(f) == 2 && f[0] == key {
-			return strconv.ParseUint(f[1], 10, 64)
-		}
-	}
-	return 0, fmt.Errorf("no %s in %s", key, path)
+	return sandbox.Key(data, key)
 }
 
 func (d *Driver) ReadFile(ctx context.Context, id, path string) ([]byte, error) {
@@ -473,7 +451,7 @@ func readIn(root, path string) ([]byte, error) {
 	if !fi.Mode().IsRegular() {
 		return nil, nil
 	}
-	return io.ReadAll(io.LimitReader(f, maxFileSize))
+	return io.ReadAll(io.LimitReader(f, sandbox.MaxFile))
 }
 
 // Processes lists the sandbox's processes with host pids, without init:

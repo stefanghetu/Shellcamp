@@ -3,11 +3,9 @@
 package native
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -22,12 +20,9 @@ import (
 
 var errInitGone = errors.New("native: sandbox init exited")
 
-const (
-	// replyTimeout bounds how long init may take to answer a request; past it
-	// the agent is stuck and the sandbox is killed.
-	replyTimeout = 10 * time.Second
-	maxOutput    = 64 << 10 // RunScript output cap, same as docker
-)
+// replyTimeout bounds how long init may take to answer a request; past it
+// the agent is stuck and the sandbox is killed.
+const replyTimeout = 10 * time.Second
 
 // box is one running sandbox, seen through its init.
 type box struct {
@@ -219,10 +214,7 @@ func (d *Driver) RunScript(ctx context.Context, id, source string) (int, []byte,
 	}
 	src := os.NewFile(uintptr(fd), "script")
 	defer src.Close()
-	if _, err := src.WriteString(source); err != nil {
-		return 0, nil, err
-	}
-	if _, err := src.Seek(0, io.SeekStart); err != nil { // init reads through the same offset
+	if _, err := src.WriteAt([]byte(source), 0); err != nil { // not Write: init reads through the same offset
 		return 0, nil, err
 	}
 	t, err := b.request(ctx, []byte("run"), unix.UnixRights(fd))
@@ -237,11 +229,7 @@ func (d *Driver) RunScript(ctx context.Context, id, source string) (int, []byte,
 	stopRead := context.AfterFunc(ctx, func() { t.SetReadDeadline(time.Now()) })
 	defer stopRead()
 	// shortcut: reads until every writer is gone, so a background job holding stdout runs the script into its timeout, as on docker.
-	var buf bytes.Buffer
-	_, err = io.Copy(&buf, io.LimitReader(t, maxOutput))
-	if err == nil {
-		_, err = io.Copy(io.Discard, t) // drain past the cap, or the script blocks on a full pipe
-	}
+	out, err := sandbox.ReadOutput(t)
 	read := err == nil
 	code := 0
 	if read {
@@ -249,11 +237,11 @@ func (d *Driver) RunScript(ctx context.Context, id, source string) (int, []byte,
 	}
 	if ctx.Err() != nil {
 		if !b.stop(t) && read {
-			return t.code, buf.Bytes(), t.err // it ended in time, only Wait lost the race
+			return t.code, out, t.err // it ended in time, only Wait lost the race
 		}
-		return 0, buf.Bytes(), ctx.Err()
+		return 0, out, ctx.Err()
 	}
-	return code, buf.Bytes(), err
+	return code, out, err
 }
 
 // terminal is the PTY master; the shell's exit comes from init.

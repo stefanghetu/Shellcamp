@@ -29,7 +29,7 @@ func (h *Handler) Register(g *gin.RouterGroup) {
 	m.GET("/me/sessions", h.mine)
 	m.GET("/sessions", func(c *gin.Context) {
 		rows, err := h.s.watchable(c.Request.Context(), h.who(c))
-		answer(c, 200, gin.H{"sessions": append([]Session{}, rows...), "admin": h.who(c).Admin}, err)
+		answer(c, 200, gin.H{"sessions": rows, "admin": h.who(c).Admin}, err)
 	})
 	m.GET("/sessions/:id", func(c *gin.Context) {
 		sess, err := h.s.get(c.Request.Context(), h.who(c), c.Param("id"))
@@ -105,9 +105,6 @@ func (h *Handler) mine(c *gin.Context) {
 	if len(rows) > limit {
 		rows = rows[:limit]
 		next = &rows[limit-1].ID
-	}
-	if rows == nil {
-		rows = []Session{} // [] instead of null in the json
 	}
 	answer(c, 200, gin.H{"sessions": rows, "next_cursor": next}, err)
 }

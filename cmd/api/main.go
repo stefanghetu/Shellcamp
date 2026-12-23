@@ -38,8 +38,9 @@ func main() {
 		log.Fatal(err)
 	}
 	defer pool.Close()
-	// New does not connect yet, ping so a wrong url fails at start and not on the first request
-	if err := pool.Ping(context.Background()); err != nil {
+	// New does not connect yet, Wrap pings, so a wrong url fails at start and not on the first request
+	gdb, err := db.Wrap(pool)
+	if err != nil {
 		log.Fatalf("connect to postgres: %v", err)
 	}
 	conn, err := grpc.NewClient("unix:"+*socket, grpc.WithTransportCredentials(insecure.NewCredentials()))
@@ -58,10 +59,6 @@ func main() {
 		}
 	}
 	who := func(*gin.Context) session.Actor { return dev }
-	gdb, err := db.Wrap(pool)
-	if err != nil {
-		log.Fatal(err)
-	}
 	sessions := session.NewService(gdb, pb.NewSandboxServiceClient(conn))
 	sessions.Image = *image
 	if *syslab {

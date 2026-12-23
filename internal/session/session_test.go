@@ -3,160 +3,30 @@ package session
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"slices"
 	"strings"
-	"sync"
 	"testing"
 	"time"
 
 	"github.com/coder/websocket"
 	"github.com/gin-gonic/gin"
 	"google.golang.org/grpc"
-	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
-	"google.golang.org/grpc/status"
-	"google.golang.org/grpc/test/bufconn"
 	"gorm.io/gorm"
 
 	"github.com/ursus161/shellcamp/internal/api"
+	"github.com/ursus161/shellcamp/internal/daemon"
+	"github.com/ursus161/shellcamp/internal/sandbox"
+	"github.com/ursus161/shellcamp/internal/sandbox/fake"
 	"github.com/ursus161/shellcamp/internal/testdb"
 	pb "github.com/ursus161/shellcamp/proto/shellcamp"
 )
-
-// fakeDaemon echoes keystrokes, answers a resize with cols "r"s, and ends the
-// shell on "exit". A check passes on the file /ok; a script always does.
-type fakeDaemon struct {
-	pb.UnimplementedSandboxServiceServer
-	in    chan struct{} // when set, Create sends on it, then waits for out
-	out   chan struct{}
-	fail  error               // what Create answers
-	stats []*pb.StatsResponse // nil: Stats is unimplemented, as on the native driver
-
-	starts  chan *pb.AttachStart
-	mu      sync.Mutex
-	boxes   map[string]chan struct{} // closed on Destroy
-	created *pb.CreateRequest        // the last one
-}
-
-func (f *fakeDaemon) Create(_ context.Context, req *pb.CreateRequest) (*pb.CreateResponse, error) {
-	if f.in != nil {
-		f.in <- struct{}{}
-		<-f.out
-	}
-	if f.fail != nil {
-		return nil, f.fail
-	}
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.created = req
-	if f.boxes[req.SessionId] == nil {
-		f.boxes[req.SessionId] = make(chan struct{})
-	}
-	return &pb.CreateResponse{}, nil
-}
-
-func (f *fakeDaemon) Destroy(_ context.Context, req *pb.DestroyRequest) (*pb.DestroyResponse, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	if box := f.boxes[req.SessionId]; box != nil {
-		close(box)
-		delete(f.boxes, req.SessionId)
-	}
-	return &pb.DestroyResponse{}, nil
-}
-
-func (f *fakeDaemon) List(context.Context, *pb.ListRequest) (*pb.ListResponse, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	res := &pb.ListResponse{}
-	for id := range f.boxes {
-		res.SessionIds = append(res.SessionIds, id)
-	}
-	return res, nil
-}
-
-// has reports whether these are all the sandboxes there are.
-func (f *fakeDaemon) has(ids ...string) bool {
-	res, _ := f.List(nil, nil)
-	slices.Sort(ids)
-	return slices.Equal(slices.Sorted(slices.Values(res.SessionIds)), ids)
-}
-
-// set makes the daemon have exactly these sandboxes.
-func (f *fakeDaemon) set(ids ...string) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.boxes = map[string]chan struct{}{}
-	for _, id := range ids {
-		f.boxes[id] = make(chan struct{})
-	}
-}
-
-func (f *fakeDaemon) Stats(_ *pb.StatsRequest, st grpc.ServerStreamingServer[pb.StatsResponse]) error {
-	if f.stats == nil {
-		return status.Error(codes.Unimplemented, "no stats")
-	}
-	for _, m := range f.stats {
-		st.Send(m)
-	}
-	<-st.Context().Done()
-	return nil
-}
-
-func (f *fakeDaemon) Check(_ context.Context, req *pb.CheckRequest) (*pb.CheckResponse, error) {
-	res := &pb.CheckResponse{}
-	for _, c := range req.Checks {
-		r := &pb.CheckResult{Passed: c.GetScript() != nil || c.GetFileExists().GetPath() == "/ok", Untrusted: c.GetScript() != nil}
-		if !r.Passed {
-			r.Message = "nope"
-		}
-		res.Results = append(res.Results, r)
-	}
-	return res, nil
-}
-
-func (f *fakeDaemon) Attach(st grpc.BidiStreamingServer[pb.AttachRequest, pb.AttachResponse]) error {
-	req, err := st.Recv()
-	if err != nil {
-		return err
-	}
-	f.mu.Lock()
-	box := f.boxes[req.GetStart().SessionId]
-	f.mu.Unlock()
-	if box == nil {
-		return status.Error(codes.NotFound, "unknown session")
-	}
-	f.starts <- req.GetStart()
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		for {
-			req, err := st.Recv()
-			if err != nil {
-				return
-			}
-			out := req.GetData()
-			if r := req.GetResize(); r != nil {
-				out = []byte(strings.Repeat("r", int(r.Cols)))
-			}
-			if string(out) == "exit" {
-				st.Send(&pb.AttachResponse{Msg: &pb.AttachResponse_End{End: &pb.AttachEnd{Reason: pb.EndReason_END_REASON_EXIT, ExitCode: 3}}})
-				return
-			}
-			st.Send(&pb.AttachResponse{Msg: &pb.AttachResponse_Data{Data: out}})
-		}
-	}()
-	select {
-	case <-done:
-		return nil
-	case <-box:
-		return st.Send(&pb.AttachResponse{Msg: &pb.AttachResponse_End{End: &pb.AttachEnd{Reason: pb.EndReason_END_REASON_DESTROYED}}})
-	}
-}
 
 // Users: tess owns the classroom of lab class, carl teaches in it and ann is a student.
 const (
@@ -180,12 +50,14 @@ const (
 
 type world struct {
 	*testing.T
-	f   *fakeDaemon
+	f   *fake.Driver
+	d   *daemon.Server
 	s   *Service
 	url string
 }
 
-func setup(t *testing.T, f *fakeDaemon) *world {
+// setup has room for 5 sandboxes.
+func setup(t *testing.T) *world {
 	db := testdb.New(t)
 	if err := db.Exec(`
 		INSERT INTO users (username, email, password_hash, role) VALUES
@@ -208,23 +80,23 @@ func setup(t *testing.T, f *fakeDaemon) *world {
 		t.Fatal(err)
 	}
 
-	f.set()
-	f.starts = make(chan *pb.AttachStart, 10)
-	w := serve(t, db, f)
+	f := &fake.Driver{}
+	w := serve(t, db, daemon.New(f, 5, 5))
 	w.f = f
 	return w
 }
 
 // serve puts the session routes on top of a daemon.
-func serve(t *testing.T, db *gorm.DB, daemon pb.SandboxServiceServer) *world {
-	lis := bufconn.Listen(1 << 20)
+func serve(t *testing.T, db *gorm.DB, d *daemon.Server) *world {
+	lis, err := net.Listen("unix", filepath.Join(t.TempDir(), "s"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	gs := grpc.NewServer()
-	pb.RegisterSandboxServiceServer(gs, daemon)
+	pb.RegisterSandboxServiceServer(gs, d)
 	go gs.Serve(lis)
 	t.Cleanup(gs.Stop)
-	conn, err := grpc.NewClient("passthrough:///bufnet",
-		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return lis.DialContext(ctx) }),
-		grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := grpc.NewClient("unix:"+lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,7 +110,7 @@ func serve(t *testing.T, db *gorm.DB, daemon pb.SandboxServiceServer) *world {
 	gin.SetMode(gin.TestMode)
 	srv := httptest.NewServer(api.Handler([]string{"127.0.0.1"}, nil, NewHandler(s, who).Register))
 	t.Cleanup(srv.Close)
-	return &world{t, nil, s, srv.URL}
+	return &world{t, nil, d, s, srv.URL}
 }
 
 // reply is any answer of the session routes.
@@ -315,8 +187,7 @@ func (w *world) eventually(what string, ok func() bool) {
 }
 
 func TestStart(t *testing.T) {
-	f := &fakeDaemon{}
-	w := setup(t, f)
+	w := setup(t)
 	for _, c := range []struct {
 		who  int
 		lab  any
@@ -326,7 +197,7 @@ func TestStart(t *testing.T) {
 	} {
 		w.call(c.want, c.who, "POST", fmt.Sprintf("/labs/%v/sessions", c.lab))
 	}
-	if !f.has() {
+	if !w.f.Has() {
 		t.Fatal("a refused start made a sandbox")
 	}
 	w.start(ann, draft)
@@ -340,8 +211,8 @@ func TestStart(t *testing.T) {
 		left := time.Until(at)
 		return left > d-time.Minute && left <= d
 	}
-	if req := f.created; req.SessionId != r.ID || req.Image != "alpine:1" || len(req.BaseImages) != 0 || req.Profile != pb.Profile_PROFILE_UNSPECIFIED || !within(r.ExpiresAt, time.Hour) || !within(req.Deadline.AsTime(), 2*time.Hour) {
-		t.Fatalf("session until %v, create = %v", r.ExpiresAt, req)
+	if s := w.f.Spec(r.ID); s.Image != "alpine:1" || len(s.Base) != 0 || s.Profile != sandbox.ProfileDefault || !within(r.ExpiresAt, time.Hour) || !within(s.Deadline, 2*time.Hour) {
+		t.Fatalf("session until %v, sandbox %+v", r.ExpiresAt, s)
 	}
 	if again := w.call(200, bob, "POST", "/labs/1/sessions"); again.ID != r.ID {
 		t.Fatalf("again = %s, want %s", again.ID, r.ID)
@@ -353,39 +224,38 @@ func TestStart(t *testing.T) {
 	w.start(bob, class) // the old one is over, reconciled or not
 	w.is(r.ID, expired)
 
-	w.start(carl, layered)
-	if req := f.created; req.Image != "top-syslab:2" || !slices.Equal(req.BaseImages, []string{"alpine:1"}) || req.Profile != pb.Profile_PROFILE_SYSLAB {
-		t.Fatalf("layered create = %v", req)
+	id := w.start(carl, layered)
+	if s := w.f.Spec(id); s.Image != "top-syslab:2" || !slices.Equal(s.Base, []string{"alpine:1"}) || s.Profile != sandbox.ProfileSyslab {
+		t.Fatalf("layered sandbox %+v", s)
 	}
 
-	for want, err := range map[int]error{503: status.Error(codes.ResourceExhausted, ""), 502: status.Error(codes.Internal, "")} {
-		f.fail = err
-		w.call(want, tess, "POST", "/labs/1/sessions")
-	}
-	f.fail = nil
+	w.call(503, tess, "POST", "/labs/1/sessions") // the sixth sandbox
+	w.reconcile()                                 // takes bob's old one
+	w.f.Fail = errors.New("broken")
+	w.call(502, tess, "POST", "/labs/1/sessions")
+	w.f.Fail = nil
 	w.start(tess, pub) // failures are not in the way
 }
 
 func TestStartParallel(t *testing.T) {
-	f := &fakeDaemon{in: make(chan struct{}), out: make(chan struct{})}
-	w := setup(t, f)
+	w := setup(t)
+	w.f.In, w.f.Out = make(chan struct{}), make(chan struct{})
 	const clicks = 20
-	replies := make(chan reply, clicks)
+	codes := make(chan int, clicks)
 	for i := range clicks { // two users, each on two labs at once
 		go func() {
-			replies <- w.try(t.Context(), []int{ann, bob}[i%2], "POST", fmt.Sprintf("/labs/%d/sessions", pub+i/2%2))
+			codes <- w.try(t.Context(), []int{ann, bob}[i%2], "POST", fmt.Sprintf("/labs/%d/sessions", pub+i/2%2)).Code
 		}()
 	}
-	<-f.in // both users' creates are in the daemon together
-	<-f.in
+	<-w.f.In // both users' creates are in the daemon together
+	<-w.f.In
 	got := map[int]int{}
-	for range clicks - 2 { // the other clicks do not wait for them
-		got[(<-replies).Code]++
+	for i := range clicks {
+		if i == clicks-2 { // the other clicks do not wait for them
+			close(w.f.Out)
+		}
+		got[<-codes]++
 	}
-	f.out <- struct{}{}
-	f.out <- struct{}{}
-	got[(<-replies).Code]++
-	got[(<-replies).Code]++
 	if got[201] != 2 || got[200] != 8 || got[409] != 10 {
 		t.Fatalf("answers = %v", got)
 	}
@@ -393,33 +263,34 @@ func TestStartParallel(t *testing.T) {
 
 // Whatever happens while a sandbox starts, it ends up with a live row or destroyed.
 func TestStartInterrupted(t *testing.T) {
-	f := &fakeDaemon{in: make(chan struct{}), out: make(chan struct{})}
-	w := setup(t, f)
+	w := setup(t)
+	w.f.In, w.f.Out = make(chan struct{}), make(chan struct{})
 	interrupt := func(who int, how func(id string, hangUp func())) string {
 		ctx, hangUp := context.WithCancel(t.Context())
 		defer hangUp()
 		done := make(chan struct{})
 		go func() { w.try(ctx, who, "POST", "/labs/1/sessions"); close(done) }()
-		<-f.in
+		<-w.f.In
 		id := w.call(200, who, "GET", "/me/sessions").Sessions[0].ID
 		w.call(409, who, "POST", "/sessions/"+id+"/ticket") // still starting
 		how(id, hangUp)
-		f.out <- struct{}{}
+		w.f.Out <- struct{}{}
 		<-done
 		return id
 	}
+	state := func(who int, id string) string { return w.call(200, who, "GET", "/sessions/"+id).State }
 	id := interrupt(ann, func(_ string, hangUp func()) { hangUp() })
-	w.eventually("running after the client hung up", func() bool { return w.call(200, ann, "GET", "/sessions/"+id).State == running })
-	interrupt(bob, func(id string, _ func()) { w.call(204, bob, "DELETE", "/sessions/"+id) })
+	w.eventually("running after the client hung up", func() bool { return state(ann, id) == running })
+	interrupt(bob, func(id string, _ func()) {
+		go w.try(t.Context(), bob, "DELETE", "/sessions/"+id) // answers after the start is over
+		w.eventually("stopped while starting", func() bool { return state(bob, id) == stopped })
+	})
 	interrupt(tess, func(string, func()) { w.exec("DELETE FROM users WHERE id = ?", tess) })
-	if !f.has(id) {
-		t.Fatal("a stopped start left its sandbox")
-	}
+	w.eventually("a stopped start takes its sandbox along", func() bool { return w.f.Has(id) })
 }
 
 func TestAccess(t *testing.T) {
-	f := &fakeDaemon{}
-	w := setup(t, f)
+	w := setup(t)
 	id := w.start(ann, class)
 	for _, c := range []struct {
 		who                               int
@@ -446,7 +317,7 @@ func TestAccess(t *testing.T) {
 		}
 	}
 	w.is(id, stopped)
-	if !f.has() {
+	if !w.f.Has() {
 		t.Fatal("the sandbox outlived its session")
 	}
 	w.call(404, root, "GET", "/sessions/x")
@@ -467,7 +338,7 @@ func TestAccess(t *testing.T) {
 }
 
 func TestExtend(t *testing.T) {
-	w := setup(t, &fakeDaemon{})
+	w := setup(t)
 	id := w.start(ann, pub)
 	for _, want := range []time.Duration{75 * time.Minute, 90 * time.Minute} {
 		if r := w.call(200, ann, "POST", "/sessions/"+id+"/extend"); r.ExpiresAt.Sub(*r.StartedAt) != want {
@@ -480,7 +351,7 @@ func TestExtend(t *testing.T) {
 }
 
 func TestHistory(t *testing.T) {
-	w := setup(t, &fakeDaemon{})
+	w := setup(t)
 	if r := w.call(200, ann, "GET", "/me/sessions"); r.Sessions == nil {
 		t.Fatal("an empty history is null")
 	}
@@ -491,11 +362,12 @@ func TestHistory(t *testing.T) {
 		w.call(204, ann, "DELETE", "/sessions/"+id)
 		want = slices.Insert(want, 0, id)
 	}
-	for r := (reply{NextCursor: ""}); len(got) == 0 || r.NextCursor != ""; {
-		r = w.call(200, ann, "GET", "/me/sessions?limit=2&cursor="+r.NextCursor)
+	for cursor := ""; len(got) == 0 || cursor != ""; {
+		r := w.call(200, ann, "GET", "/me/sessions?limit=2&cursor="+cursor)
 		for _, s := range r.Sessions {
 			got = append(got, s.ID)
 		}
+		cursor = r.NextCursor
 	}
 	if !slices.Equal(got, want) {
 		t.Fatalf("history = %v, want %v", got, want)
@@ -506,7 +378,7 @@ func TestHistory(t *testing.T) {
 }
 
 func TestVerify(t *testing.T) {
-	w := setup(t, &fakeDaemon{})
+	w := setup(t)
 	id := w.start(ann, pub)
 	verify := func(want, step int) reply {
 		w.Helper()
@@ -516,7 +388,7 @@ func TestVerify(t *testing.T) {
 	verify(404, 999)
 	verify(404, 5) // of another lab
 	verify(409, 4) // broken spec
-	if r := verify(200, 3); r.Passed || r.LabCompleted || !slices.Equal(r.Results, []result{{Passed: true}, {Message: "nope"}}) {
+	if r := verify(200, 3); r.Passed || r.LabCompleted || !slices.Equal(r.Results, []result{{Passed: true}, {Message: "/no does not exist"}}) {
 		t.Fatalf("failing step: %+v", r.verdict)
 	}
 	w.call(429, ann, "POST", "/sessions/"+id+"/steps/3/verify")
@@ -534,12 +406,18 @@ func TestVerify(t *testing.T) {
 	}
 }
 
+// tty is an open terminal and the text and binary frames it got.
+type tty struct {
+	*websocket.Conn
+	got map[websocket.MessageType]string
+}
+
 func (w *world) wsURL(id string) string {
 	return "ws" + strings.TrimPrefix(w.url, "http") + "/api/v1/sessions/" + id + "/terminal?cols=100&rows=30&ticket="
 }
 
 // dial opens the terminal with a fresh ticket of who.
-func (w *world) dial(who int, id string) *websocket.Conn {
+func (w *world) dial(who int, id string) tty {
 	w.Helper()
 	ws, _, err := websocket.Dial(w.Context(), w.wsURL(id)+w.call(200, who, "POST", "/sessions/"+id+"/ticket").Ticket, nil)
 	if err != nil {
@@ -547,17 +425,24 @@ func (w *world) dial(who int, id string) *websocket.Conn {
 	}
 	w.Cleanup(func() { ws.CloseNow() })
 	ws.SetReadLimit(1 << 20)
-	return ws
+	return tty{ws, map[websocket.MessageType]string{}}
 }
 
-// read wants a text frame when want is JSON, else a binary one; the end message also closes.
-func (w *world) read(ws *websocket.Conn, want string) {
+// see reads until want shows up, JSON in text frames and the rest in binary ones; the end message also closes.
+func (w *world) see(ws tty, want string) {
 	w.Helper()
 	ctx, cancel := context.WithTimeout(w.Context(), 5*time.Second)
 	defer cancel()
-	typ, p, err := ws.Read(ctx)
-	if err != nil || (typ == websocket.MessageText) != strings.HasPrefix(want, "{") || strings.TrimSpace(string(p)) != want {
-		w.Fatalf("read %v %.90q %v, want %.90q", typ, p, err, want)
+	in := websocket.MessageBinary
+	if strings.HasPrefix(want, "{") {
+		in = websocket.MessageText
+	}
+	for !strings.Contains(ws.got[in], want) {
+		typ, p, err := ws.Read(ctx)
+		if err != nil {
+			w.Fatalf("no %.90q in %.900q: %v", want, ws.got, err)
+		}
+		ws.got[typ] += string(p)
 	}
 	if strings.Contains(want, `"type":"end"`) {
 		if _, _, err := ws.Read(ctx); websocket.CloseStatus(err) != websocket.StatusNormalClosure {
@@ -567,33 +452,30 @@ func (w *world) read(ws *websocket.Conn, want string) {
 }
 
 func TestTerminal(t *testing.T) {
-	f := &fakeDaemon{}
-	w := setup(t, f)
+	w := setup(t)
 	ctx := t.Context()
 	id := w.start(ann, pub)
 	issue := func() string { return w.call(200, ann, "POST", "/sessions/"+id+"/ticket").Ticket }
 	evil := &websocket.DialOptions{HTTPHeader: http.Header{"Origin": {"http://evil.example"}}}
-	used := issue()
-	dials := []struct {
+	used, other := issue(), issue()
+	w.s.tickets.Store("old", ticket{session: id, exp: time.Now().Add(-time.Second)}) // after the issues, which prune it
+	for _, bad := range []struct {
 		url  string
 		opts *websocket.DialOptions
 	}{
-		{w.wsURL(id) + issue(), evil},
+		{w.wsURL(id) + other, evil},
 		{w.wsURL("other") + used, nil},
 		{w.wsURL(id) + used, nil},
 		{w.wsURL(id) + "old", nil},
 		{w.wsURL(id), nil},
-	}
-	w.s.tickets.Store("old", ticket{session: id, exp: time.Now().Add(-time.Second)}) // after the issues, which prune it
-	for _, bad := range dials {
+	} {
 		if _, _, err := websocket.Dial(ctx, bad.url, bad.opts); err == nil {
 			t.Fatalf("%s accepted", bad.url)
 		}
 	}
 	ws := w.dial(ann, id)
-	if s := <-f.starts; s.SessionId != id || s.Mode != pb.AttachMode_ATTACH_MODE_RW || s.Cols != 100 || s.Rows != 30 {
-		t.Fatalf("start = %v", s)
-	}
+	w.see(ws, "100x30")
+	w.see(ws, `{"cpu_usec":1500,"memory_bytes":4194304,"pids":3,"type":"stats"}`)
 
 	w.exec("UPDATE sessions SET last_activity_at = now() - interval '10 minutes'")
 	active := func() (ok bool) {
@@ -601,75 +483,64 @@ func TestTerminal(t *testing.T) {
 		return ok
 	}
 	ws.Write(ctx, websocket.MessageText, []byte(`{"type":"resize","cols":4,"rows":2}`))
-	w.read(ws, "rrrr")
+	w.see(ws, "4x2")
 	if active() {
 		t.Fatal("a resize counts as activity")
 	}
 	for _, in := range []string{"ls\r", strings.Repeat("x", 100<<10)} { // the second is a paste
 		ws.Write(ctx, websocket.MessageBinary, []byte(in))
-		w.read(ws, strings.TrimSpace(in))
+		w.see(ws, in)
 	}
 	w.eventually("a keystroke counts as activity", active)
 	ws.Write(ctx, websocket.MessageBinary, []byte("exit"))
-	w.read(ws, `{"exit_code":3,"reason":"exit","type":"end"}`)
+	w.see(ws, `{"exit_code":3,"reason":"exit","type":"end"}`)
 	w.is(id, stopped)
 	next := w.start(ann, pub) // not the dead one again
-	w.eventually("the sandbox of the exited shell is destroyed", func() bool { return f.has(next) })
+	w.eventually("the sandbox of the exited shell is destroyed", func() bool { return w.f.Has(next) })
 
-	f.set() // the daemon restarted
-	w.read(w.dial(ann, next), `{"exit_code":0,"reason":"lost","type":"end"}`)
+	w.d.DestroyAll(ctx) // the daemon restarted
+	w.see(w.dial(ann, next), `{"exit_code":0,"reason":"lost","type":"end"}`)
 	w.is(next, failed)
 
 	ws = w.dial(ann, w.start(ann, pub))
 	w.exec("UPDATE sessions SET expires_at = now() - interval '1 second' WHERE state = 'running'")
 	w.start(ann, class) // closes the expired one, reconcile takes its sandbox later
 	w.reconcile()
-	w.read(ws, `{"exit_code":0,"reason":"expired","type":"end"}`)
-}
-
-func TestStats(t *testing.T) {
-	w := setup(t, &fakeDaemon{stats: []*pb.StatsResponse{
-		{CpuUsageUsec: 1500, MemoryBytes: 4 << 20, Pids: 3},
-		{CpuUsageUsec: 2500, MemoryBytes: 5 << 20, Pids: 4},
-	}})
-	ws := w.dial(ann, w.start(ann, pub))
-	w.read(ws, `{"cpu_usec":1500,"memory_bytes":4194304,"pids":3,"type":"stats"}`)
-	w.read(ws, `{"cpu_usec":2500,"memory_bytes":5242880,"pids":4,"type":"stats"}`)
+	w.see(ws, `{"exit_code":0,"reason":"expired","type":"end"}`)
 }
 
 // A student and the teacher watching see the same events; the teacher cannot type.
 func TestWatch(t *testing.T) {
-	f := &fakeDaemon{}
-	w := setup(t, f)
+	w := setup(t)
 	id := w.start(ann, class)
 	w.exec("UPDATE sessions SET expires_at = now() + interval '4 minutes'") // under five: warned at once
 	event := func(typ string) string {
 		b, _ := json.Marshal(gin.H{"type": typ, "expires_at": w.call(200, ann, "GET", "/sessions/"+id).ExpiresAt})
 		return string(b)
 	}
-	student, teacher := w.dial(ann, id), w.dial(tess, id)
-	if a, b := <-f.starts, <-f.starts; a.Mode == b.Mode {
-		t.Fatalf("both modes are %v", a.Mode)
-	}
+	both := []tty{w.dial(ann, id), w.dial(tess, id)}
 	warning := event("expiring")
-	w.read(student, warning)
-	w.read(teacher, warning)
-	teacher.Write(t.Context(), websocket.MessageBinary, []byte("rm -rf /"))
-	teacher.Write(t.Context(), websocket.MessageText, []byte(`{"type":"resize","cols":4,"rows":2}`))
+	w.see(both[0], warning)
+	w.see(both[1], warning)
+	both[1].Write(t.Context(), websocket.MessageBinary, []byte("rm -rf /"))
+	both[1].Write(t.Context(), websocket.MessageText, []byte(`{"type":"resize","cols":4,"rows":2}`))
 	w.call(200, ann, "POST", "/sessions/"+id+"/extend")
 	w.call(200, ann, "POST", "/sessions/"+id+"/steps/5/verify")
 	longer := event("extended")
+	both[0].Write(t.Context(), websocket.MessageBinary, []byte("ls"))
+	for _, ws := range both {
+		w.see(ws, "100x30ls") // and nothing of the teacher's in between
+		w.see(ws, longer)
+		w.see(ws, `{"lab_completed":true,"passed":true,"step_id":5,"type":"step"}`)
+	}
 	w.call(204, root, "DELETE", "/sessions/"+id)
-	for _, ws := range []*websocket.Conn{student, teacher} {
-		w.read(ws, longer)
-		w.read(ws, `{"lab_completed":true,"passed":true,"step_id":5,"type":"step"}`)
-		w.read(ws, `{"exit_code":0,"reason":"admin","type":"end"}`)
+	for _, ws := range both {
+		w.see(ws, `{"exit_code":0,"reason":"admin","type":"end"}`)
 	}
 }
 
 func TestReconcile(t *testing.T) {
-	f := &fakeDaemon{}
-	w := setup(t, f)
+	w := setup(t)
 	a, b, c := w.start(ann, pub), w.start(bob, pub), w.start(tess, pub)
 	w.exec("UPDATE sessions SET created_at = now() - interval '30 minutes' WHERE id IN (?, ?)", a, b)
 	w.exec("UPDATE sessions SET last_activity_at = now() - interval '20 minutes' WHERE id = ?", a)
@@ -677,18 +548,18 @@ func TestReconcile(t *testing.T) {
 	// a new process over the same table kills nothing, even after a long time down
 	w.s = &Service{repo: w.s.repo, daemon: w.s.daemon, born: time.Now()}
 	w.reconcile()
-	if !f.has(a, b, c) {
+	if !w.f.Has(a, b, c) {
 		t.Fatal("an api restart destroyed a sandbox")
 	}
 
-	f.set(a, "orphan") // b and c missed once
+	w.f.Set(a, "orphan") // b and c missed once
 	w.reconcile()
-	if w.is(b, running); !f.has(a) {
+	if w.is(b, running); !w.f.Has(a) {
 		t.Fatal("the orphan is still there")
 	}
-	f.set(a, b)
+	w.f.Set(a, b)
 	w.reconcile() // back: the misses start over
-	f.set(a)
+	w.f.Set(a)
 	w.reconcile()
 	w.is(b, running)
 	w.reconcile()
@@ -697,21 +568,19 @@ func TestReconcile(t *testing.T) {
 
 	w.s.born = time.Now().Add(-time.Hour) // long enough to have seen a keystroke
 	b = w.start(bob, pub)
-	w.start(carl, pub)
-	f.set(a, b, c, "carl's")
+	w.f.Set(a, b, c, w.start(carl, pub))
 	w.exec("DELETE FROM users WHERE id = ?", carl) // takes the session along
 	w.exec("UPDATE sessions SET expires_at = now() - interval '1 second' WHERE id = ?", b)
 	w.reconcile()
 	w.is(a, stopped) // idle
 	w.is(b, expired)
-	if !f.has(c) {
+	if !w.f.Has(c) {
 		t.Fatal("an ended session kept its sandbox")
 	}
 }
 
 func TestReconcileStarting(t *testing.T) {
-	f := &fakeDaemon{}
-	w := setup(t, f)
+	w := setup(t)
 	row := func(who int, age string) (id string) {
 		w.s.repo.db.Raw(`INSERT INTO sessions (user_id, lab_id, image_id, created_at, expires_at)
 			VALUES (?, 1, 1, now() - ?::interval, now() + interval '30 minutes') RETURNING id`, who, age).Scan(&id)
@@ -719,7 +588,7 @@ func TestReconcileStarting(t *testing.T) {
 	}
 	// left by a process that is gone: with a sandbox it carries on, without one it failed
 	made, unmade := row(ann, "10 seconds"), row(bob, "10 seconds")
-	f.set(made)
+	w.f.Set(made)
 	w.reconcile()
 	w.is(made, running)
 	w.is(unmade, failed)

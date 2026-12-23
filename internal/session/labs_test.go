@@ -112,7 +112,7 @@ func TestLabs(t *testing.T) {
 	}
 	for _, lab := range labs {
 		t.Run(lab.Slug, func(t *testing.T) {
-			w := &world{t, nil, w.s, w.url}
+			w := &world{t, nil, w.d, w.s, w.url}
 			var user int
 			name := strings.ReplaceAll(lab.Slug, "-", "_")
 			w.s.repo.db.Raw("INSERT INTO users (username, email, password_hash) VALUES (?, ?, '!') RETURNING id", name, name).Scan(&user)

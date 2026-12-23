@@ -10,7 +10,6 @@ import (
 	"os/signal"
 	"runtime"
 	"slices"
-	"strings"
 	"sync"
 	"syscall"
 	"unsafe"
@@ -22,12 +21,11 @@ import (
 const ctlFD = 3
 
 var (
-	devices = []string{"null", "zero", "full", "random", "urandom", "tty"}
 	// masked hides host details; files get /dev/null, dirs an empty read-only tmpfs.
 	// shortcut: syslab root keeps SYS_ADMIN and umount, so it can unmount these; lock them in a child mount namespace if syslab must not see them.
 	masked = []string{
-		"/proc/acpi", "/proc/asound", "/proc/interrupts", "/proc/kcore", "/proc/keys",
-		"/proc/latency_stats", "/proc/sched_debug", "/proc/scsi", "/proc/timer_list", "/proc/timer_stats",
+		"proc/acpi", "proc/asound", "proc/interrupts", "proc/kcore", "proc/keys",
+		"proc/latency_stats", "proc/sched_debug", "proc/scsi", "proc/timer_list", "proc/timer_stats",
 	}
 	shellEnv = []string{
 		"TERM=xterm-256color",
@@ -113,72 +111,63 @@ func send(msg, oob []byte) error {
 // setup builds the sandbox's filesystem view and pivots into it.
 func setup() error {
 	unix.Close(4)
-	// paths are relative to the new root until the pivot
-	if err := unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, ""); err != nil {
-		return fmt.Errorf("make / private: %w", err)
-	}
-	// the overlay came from the daemon's namespace, so it is locked here and
-	// pivot_root refuses it; a bind of it onto itself is ours
 	root, err := os.Getwd()
 	if err != nil {
 		return err
 	}
-	if err := unix.Mount(root, root, "", unix.MS_BIND|unix.MS_REC, ""); err != nil {
-		return fmt.Errorf("bind root: %w", err)
-	}
-	if err := unix.Chdir(root); err != nil { // onto the bind, not the mount under it
-		return err
-	}
-	for _, p := range []string{"proc", "dev"} {
-		if err := os.MkdirAll(p, 0o755); err != nil {
-			return err
+	for _, step := range []struct {
+		name string
+		do   func() error
+	}{
+		// paths are relative to the new root until the pivot
+		{"make / private", func() error { return unix.Mount("", "/", "", unix.MS_REC|unix.MS_PRIVATE, "") }},
+		// the overlay came from the daemon's namespace, so it is locked here and
+		// pivot_root refuses it; a bind of it onto itself is ours
+		{"bind root", func() error { return unix.Mount(root, root, "", unix.MS_BIND|unix.MS_REC, "") }},
+		{"enter root", func() error { return unix.Chdir(root) }}, // the bind, not the mount under it
+		{"mkdir", func() error { return errors.Join(os.MkdirAll("proc", 0o755), os.MkdirAll("dev", 0o755)) }},
+		// proc before the pivot: the kernel wants a fully visible proc in the namespace to allow a new one
+		{"mount proc", func() error {
+			return unix.Mount("proc", "proc", "proc", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, "")
+		}},
+		{"mount dev", func() error {
+			return unix.Mount("tmpfs", "dev", "tmpfs", unix.MS_NOSUID|unix.MS_NOEXEC, "mode=755,size=64k")
+		}},
+		{"fill dev", fillDev},
+		{"mask proc", func() error {
+			for _, p := range masked {
+				if err := mask(p); err != nil {
+					return fmt.Errorf("%s: %w", p, err)
+				}
+			}
+			return nil
+		}},
+		{"pivot_root", func() error { return unix.PivotRoot(".", ".") }},
+		{"detach old root", func() error { return unix.Unmount(".", unix.MNT_DETACH) }}, // stacked on top
+		{"chdir", func() error { return unix.Chdir("/") }},
+		{"hostname", func() error { return unix.Sethostname([]byte("shellcamp")) }},
+		{"lo up", loUp},
+	} {
+		if err := step.do(); err != nil {
+			return fmt.Errorf("%s: %w", step.name, err)
 		}
 	}
-	// proc before the pivot: the kernel wants a fully visible proc in the namespace to allow a new one
-	if err := unix.Mount("proc", "proc", "proc", unix.MS_NOSUID|unix.MS_NODEV|unix.MS_NOEXEC, ""); err != nil {
-		return fmt.Errorf("mount proc: %w", err)
-	}
-	if err := unix.Mount("tmpfs", "dev", "tmpfs", unix.MS_NOSUID|unix.MS_NOEXEC, "mode=755,size=64k"); err != nil {
-		return fmt.Errorf("mount dev: %w", err)
-	}
-	for _, n := range devices { // mknod is not allowed in a user namespace, bind the host's nodes
-		if err := os.WriteFile("dev/"+n, nil, 0o666); err != nil {
-			return err
-		}
-		if err := unix.Mount("/dev/"+n, "dev/"+n, "", unix.MS_BIND, ""); err != nil {
-			return fmt.Errorf("bind /dev/%s: %w", n, err)
+	return nil
+}
+
+func fillDev() error {
+	for _, n := range []string{"null", "zero", "full", "random", "urandom", "tty"} { // mknod is not allowed in a user namespace, bind the host's nodes
+		if err := errors.Join(os.WriteFile("dev/"+n, nil, 0o666), unix.Mount("/dev/"+n, "dev/"+n, "", unix.MS_BIND, "")); err != nil {
+			return fmt.Errorf("%s: %w", n, err)
 		}
 	}
-	if err := os.Mkdir("dev/pts", 0o755); err != nil {
-		return err
-	}
-	if err := unix.Mount("devpts", "dev/pts", "devpts", unix.MS_NOSUID|unix.MS_NOEXEC, "newinstance,ptmxmode=0666,mode=0620,gid=5"); err != nil {
-		return fmt.Errorf("mount devpts: %w", err)
-	}
-	links := map[string]string{"ptmx": "pts/ptmx", "fd": "/proc/self/fd", "stdin": "/proc/self/fd/0", "stdout": "/proc/self/fd/1", "stderr": "/proc/self/fd/2"}
-	for name, target := range links {
+	for name, target := range map[string]string{"ptmx": "pts/ptmx", "fd": "/proc/self/fd", "stdin": "/proc/self/fd/0", "stdout": "/proc/self/fd/1", "stderr": "/proc/self/fd/2"} {
 		if err := os.Symlink(target, "dev/"+name); err != nil {
 			return err
 		}
 	}
-	for _, p := range masked {
-		if err := mask(strings.TrimPrefix(p, "/")); err != nil {
-			return fmt.Errorf("mask %s: %w", p, err)
-		}
-	}
-	if err := unix.PivotRoot(".", "."); err != nil {
-		return fmt.Errorf("pivot_root: %w", err)
-	}
-	if err := unix.Unmount(".", unix.MNT_DETACH); err != nil { // the old root, stacked on top
-		return fmt.Errorf("detach old root: %w", err)
-	}
-	if err := unix.Chdir("/"); err != nil {
-		return err
-	}
-	if err := unix.Sethostname([]byte("shellcamp")); err != nil {
-		return err
-	}
-	return loUp()
+	return errors.Join(os.Mkdir("dev/pts", 0o755),
+		unix.Mount("devpts", "dev/pts", "devpts", unix.MS_NOSUID|unix.MS_NOEXEC, "newinstance,ptmxmode=0666,mode=0620,gid=5"))
 }
 
 func mask(p string) error {
@@ -234,25 +223,27 @@ func spawn(cols, rows uint32, shells map[int]bool) error {
 	if _, err := os.Stat("/bin/bash"); err == nil {
 		sh = "/bin/bash"
 	}
-	pid, err := syscall.ForkExec(sh, []string{sh, "-l"}, &syscall.ProcAttr{
-		Dir:   home(),
+	return fork(shells, "pty", master, slave, slave, true, sh, "-l")
+}
+
+// fork starts argv in $HOME, or / without one, in a session of its own and
+// sends the daemon its pid as "<kind> <pid>" along with fd.
+func fork(shells map[int]bool, kind string, fd int, in, out uintptr, tty bool, argv ...string) error {
+	dir := "/root"
+	if fi, err := os.Stat(dir); err != nil || !fi.IsDir() {
+		dir = "/"
+	}
+	pid, err := syscall.ForkExec(argv[0], argv, &syscall.ProcAttr{
+		Dir:   dir,
 		Env:   shellEnv,
-		Files: []uintptr{slave, slave, slave},
-		Sys:   &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0},
+		Files: []uintptr{in, out, out},
+		Sys:   &syscall.SysProcAttr{Setsid: true, Setctty: tty}, // the tty is fd 0
 	})
 	if err != nil {
 		return err
 	}
 	shells[pid] = true
-	return send(fmt.Appendf(nil, "pty %d", pid), unix.UnixRights(master))
-}
-
-// home is where shells and scripts start: $HOME, or / without one.
-func home() string {
-	if fi, err := os.Stat("/root"); err != nil || !fi.IsDir() {
-		return "/"
-	}
-	return "/root"
+	return send(fmt.Appendf(nil, "%s %d", kind, pid), unix.UnixRights(fd))
 }
 
 // run starts /bin/sh -c with the source read from src, in its own process
@@ -274,19 +265,9 @@ func run(src int, shells map[int]bool) error {
 		return err
 	}
 	defer unix.Close(p[0])
+	defer unix.Close(p[1]) // only the script writes, so the daemon sees EOF when it is done
 	// shortcut: source travels as an argv string, so it is capped by MAX_ARG_STRLEN (128 KiB) and E2BIG past it; feed it on a fd if checks grow that big.
-	pid, err := syscall.ForkExec("/bin/sh", []string{"/bin/sh", "-c", string(source)}, &syscall.ProcAttr{
-		Dir:   home(),
-		Env:   shellEnv,
-		Files: []uintptr{uintptr(null), uintptr(p[1]), uintptr(p[1])},
-		Sys:   &syscall.SysProcAttr{Setsid: true},
-	})
-	unix.Close(p[1]) // only the script writes, so the daemon sees EOF when it is done
-	if err != nil {
-		return err
-	}
-	shells[pid] = true
-	return send(fmt.Appendf(nil, "out %d", pid), unix.UnixRights(p[0]))
+	return fork(shells, "out", p[0], uintptr(null), uintptr(p[1]), false, "/bin/sh", "-c", string(source))
 }
 
 // reap collects every exited child, PID 1's job, and reports the shells.

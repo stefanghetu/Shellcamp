@@ -5,8 +5,6 @@ import (
 	"context"
 	"errors"
 	"net"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/moby/moby/client"
@@ -89,10 +87,5 @@ func (d *Driver) oomKills(ctx context.Context, id string) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	for _, line := range strings.Split(string(out), "\n") {
-		if f := strings.Fields(line); len(f) == 2 && f[0] == "oom_kill" {
-			return strconv.ParseUint(f[1], 10, 64)
-		}
-	}
-	return 0, errors.New("no oom_kill in memory.events")
+	return sandbox.Key(out, "oom_kill")
 }

@@ -49,7 +49,6 @@ func TestFields(t *testing.T) {
 		{"pty 7", "pty", 1, []uint32{7}},
 		{"spawn 80", "spawn", 2, nil},
 		{"spawn 80 24 1", "spawn", 2, nil},
-		{"spawn  80 24", "spawn", 2, nil},
 		{"spawn -1 24", "spawn", 2, nil},
 		{"spawn 99999999999 24", "spawn", 2, nil},
 		{"pty 7", "exit", 1, nil},
@@ -169,70 +168,6 @@ func TestProtocol(t *testing.T) {
 	}
 	if len(b.shells) > 2 {
 		t.Errorf("%d terminals kept, want t2 and one reply", len(b.shells))
-	}
-}
-
-// TestRunScriptProtocol plays init for RunScript: source by fd, output by
-// pipe, exit code by "exit", and "kill" after a timeout.
-func TestRunScriptProtocol(t *testing.T) {
-	b, send, recv := fakeInit(t)
-	d := &Driver{boxes: map[string]*box{"s": b}}
-	type result struct {
-		code int
-		out  []byte
-		err  error
-	}
-	start := func(ctx context.Context, source string) chan result {
-		c := make(chan result, 1)
-		go func() {
-			code, out, err := d.RunScript(ctx, "s", source)
-			c <- result{code, out, err}
-		}()
-		return c
-	}
-	// serve answers a run request with pid, writes out and then reports code
-	serve := func(want string, pid int, out []byte, code int) {
-		msg, fd := recv()
-		f := os.NewFile(uintptr(fd), "script")
-		src, _ := io.ReadAll(f)
-		f.Close()
-		if msg != "run" || string(src) != want {
-			t.Fatalf("request %q with source %q", msg, src)
-		}
-		r, w, _ := os.Pipe()
-		send(fmt.Sprintf("out %d", pid), int(r.Fd()))
-		r.Close()
-		w.Write(out) // blocks past the pipe buffer until the daemon reads
-		w.Close()
-		send(fmt.Sprintf("exit %d %d", pid, code), -1)
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-
-	long := "echo hi; exit 4 #" + strings.Repeat("x", 4*maxMsg) // past maxMsg: must go by fd
-	c := start(ctx, long)
-	serve(long, 9, []byte("hi\n"), 4)
-	if r := <-c; r.code != 4 || string(r.out) != "hi\n" || r.err != nil {
-		t.Fatalf("RunScript = %d, %q, %v", r.code, r.out, r.err)
-	}
-
-	tctx, tcancel := context.WithTimeout(ctx, 200*time.Millisecond)
-	defer tcancel()
-	c = start(tctx, "sleep 9")
-	if msg, fd := recv(); msg != "run" || fd < 0 {
-		t.Fatalf("request %q, fd %d", msg, fd)
-	} else {
-		unix.Close(fd)
-	}
-	r, w, _ := os.Pipe() // w stays open: the script never ends
-	defer w.Close()
-	send("out 11", int(r.Fd()))
-	r.Close()
-	if res := <-c; !errors.Is(res.err, context.DeadlineExceeded) {
-		t.Fatalf("RunScript past its ctx = %d, %v", res.code, res.err)
-	}
-	if msg, _ := recv(); msg != "kill 11" {
-		t.Fatalf("after timeout init got %q, want kill 11", msg)
 	}
 }
 
@@ -413,9 +348,6 @@ func TestNative(t *testing.T) {
 	defer cancel()
 	id := "test-native"
 	spec := sandbox.Spec{ID: id, Image: "layer:1", Base: []string{"alpine"}, Limits: testLimits}
-	if err := d.Create(ctx, sandbox.Spec{ID: id, Image: "alpine"}); err == nil {
-		t.Fatal("Create without limits succeeded")
-	}
 	if err := d.Create(ctx, spec); err != nil {
 		t.Fatal(err)
 	}
@@ -461,18 +393,10 @@ func TestNative(t *testing.T) {
 	if s, err := d.Stats(ctx, id); err != nil || s.Pids < 3 || s.MemoryBytes == 0 || s.CPUUsageUsec == 0 {
 		t.Errorf("Stats = %+v, %v", s, err)
 	}
-	// confinement, see harden; markers are computed so the echoed input never matches
-	term.Write([]byte(`grep CapBnd /proc/self/status; grep -E 'NoNewPrivs|Seccomp:' /proc/self/status
-unshare -U true 2>&1 | grep -q 'not permitted' && echo deny-$((40+1))
-mount -t tmpfs x /mnt 2>&1 | grep -qiE 'not permitted|permission denied' && echo deny-$((40+2))
-umount /proc/kcore 2>&1 | grep -q 'not permitted' && echo deny-$((40+3))
-kill -ALRM 1; sleep 1; echo alive-$((3*3))
-`))
-	out := readUntil(t, term, "alive-9") // init survived the signal, or its exit would have taken the shell
-	for _, want := range []string{"CapBnd:\t00000000a80425fb", "NoNewPrivs:\t1", "Seccomp:\t2", "deny-41", "deny-42", "deny-43"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("no %q in %q", want, out)
-		}
+	// init survives the signal, or its exit would take the shell; the shell is confined, see TestNativeEscape for how
+	term.Write([]byte("kill -ALRM 1; sleep 1; grep Seccomp: /proc/self/status; echo alive-$((3*3))\n"))
+	if out := readUntil(t, term, "alive-9"); !strings.Contains(out, "Seccomp:\t2") {
+		t.Errorf("shell without a filter: %q", out)
 	}
 	term.Write([]byte("echo ok-$((6*7)) $(id -u) $(hostname) $(stty size) $(pwd); exit 3\n"))
 	all, _ := io.ReadAll(term) // ends with EIO once the shell is gone
@@ -484,15 +408,8 @@ kill -ALRM 1; sleep 1; echo alive-$((3*3))
 	}
 	term.Close()
 
-	if code, out, err := d.RunScript(ctx, id, "pwd; cat /etc/motd; exit 4"); err != nil || code != 4 || string(out) != "/root\nfrom the layer\n" {
-		t.Errorf("RunScript = %d, %q, %v; want 4, /root and the layer's motd", code, out, err)
-	}
-	// confined like a shell, stdin empty, stderr in the output
-	_, status, err := d.RunScript(ctx, id, "grep -E 'CapBnd|NoNewPrivs|Seccomp:' /proc/self/status; cat; echo err >&2")
-	for _, want := range []string{"CapBnd:\t00000000a80425fb", "NoNewPrivs:\t1", "Seccomp:\t2", "err"} {
-		if err != nil || !strings.Contains(string(status), want) {
-			t.Errorf("no %q in script output %q, %v", want, status, err)
-		}
+	if code, out, err := d.RunScript(ctx, id, "pwd; cat /etc/motd; cat; echo err >&2; exit 4"); err != nil || code != 4 || string(out) != "/root\nfrom the layer\nerr\n" {
+		t.Errorf("RunScript = %d, %q, %v; want 4, /root, the layer's motd, nothing from stdin, and stderr", code, out, err)
 	}
 	// a process cannot make the daemon hold megabytes of its argv
 	if _, _, err := d.RunScript(ctx, id, `sh -c 'sleep 9 #' $(head -c 100000 /dev/zero | tr '\0' b) >/dev/null 2>&1 &`); err != nil {
@@ -506,8 +423,8 @@ kill -ALRM 1; sleep 1; echo alive-$((3*3))
 	}) {
 		t.Error("no process with a cut command line")
 	}
-	if code, out, err := d.RunScript(ctx, id, "head -c 200000 /dev/zero | tr '\\0' a"); err != nil || code != 0 || len(out) != maxOutput {
-		t.Errorf("big output: %d, %d bytes, %v; want 0, %d bytes", code, len(out), err, maxOutput)
+	if code, out, err := d.RunScript(ctx, id, "head -c 200000 /dev/zero | tr '\\0' a"); err != nil || code != 0 || len(out) != sandbox.MaxOutput {
+		t.Errorf("big output: %d, %d bytes, %v; want 0, %d bytes", code, len(out), err, sandbox.MaxOutput)
 	}
 	tctx, tcancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	_, _, err = d.RunScript(tctx, id, "sleep 30; echo late") // the echo keeps sh from exec'ing sleep
@@ -589,6 +506,8 @@ func TestNativeEscape(t *testing.T) {
 			// a line of output is a hole
 			_, out, err := d.RunScript(ctx, name, `
 [ "$(tr -s ' ' </proc/self/uid_map)" = " 0 100000 65536" ] || echo "uid map: $(cat /proc/self/uid_map)"
+grep -q 'NoNewPrivs:.*1' /proc/self/status || echo can gain privileges
+grep -q 'Seccomp:.*2' /proc/self/status || echo no seccomp filter
 [ "$(cat /proc/self/cgroup)" = 0::/ ] || echo "cgroup path: $(cat /proc/self/cgroup)"
 [ "$(tail -n +3 /proc/net/dev | cut -d: -f1 | tr -d ' ')" = lo ] || echo "network: $(cat /proc/net/dev)"
 [ $(ls -d /proc/[0-9]* | wc -l) -lt 9 ] || echo host processes
@@ -600,8 +519,12 @@ dd if=/dev/zero of=/root/big bs=1M count=20 2>/dev/null && echo 20 MB on a 16 MB
 rm /root/big
 if mount -t cgroup2 c /mnt 2>/dev/null; then echo max 2>/dev/null >/mnt/memory.max && echo raised its limit; mkdir /mnt/x 2>/dev/null && echo made a cgroup
 elif [ `+name+` = syslab ]; then echo cannot mount; fi
-[ `+name+` = default ] && dd if=/proc/1/mem bs=1 count=1 2>&1 | grep -qv denied && echo init memory
-true`)
+[ `+name+` = syslab ] && exit
+dd if=/proc/1/mem bs=1 count=1 2>&1 | grep -qv denied && echo init memory
+grep -q 'CapBnd:.*00000000a80425fb' /proc/self/status || echo "caps: $(grep CapBnd /proc/self/status)" # Docker's
+unshare -U true 2>&1 | grep -q 'not permitted' || echo unshare
+mount -t tmpfs x /mnt 2>&1 | grep -qiE 'not permitted|permission denied' || echo mount
+umount /proc/kcore 2>&1 | grep -q 'not permitted' || echo umount`)
 			if len(out) != 0 || err != nil {
 				t.Errorf("%v\n%s", err, out)
 			}
@@ -698,7 +621,7 @@ func TestReadIn(t *testing.T) {
 		t.Fatal(err)
 	}
 	os.WriteFile(filepath.Join(root, "etc/passwd"), []byte("inside\n"), 0o644)
-	os.WriteFile(filepath.Join(root, "big"), bytes.Repeat([]byte("x"), maxFileSize+10), 0o644)
+	os.WriteFile(filepath.Join(root, "big"), bytes.Repeat([]byte("x"), sandbox.MaxFile+10), 0o644)
 	unix.Mkfifo(filepath.Join(root, "fifo"), 0o644)
 	unix.Mknod(filepath.Join(root, "sock"), unix.S_IFSOCK|0o644, 0)
 	for link, target := range map[string]string{
@@ -723,7 +646,7 @@ func TestReadIn(t *testing.T) {
 			t.Errorf("readIn(%q) = %v, want not exist", p, err)
 		}
 	}
-	if got, err := readIn(root, "/big"); err != nil || len(got) != maxFileSize {
+	if got, err := readIn(root, "/big"); err != nil || len(got) != sandbox.MaxFile {
 		t.Errorf("big file: %d bytes, %v; want the cap", len(got), err)
 	}
 	for _, p := range []string{"/fifo", "/etc", "/sock"} { // exist without text; a fifo must not block
@@ -740,29 +663,26 @@ func TestSeccompFilter(t *testing.T) {
 		eperm  = unix.SECCOMP_RET_ERRNO | uint32(unix.EPERM)
 		enosys = unix.SECCOMP_RET_ERRNO | uint32(unix.ENOSYS)
 	)
-	calls := []struct{ nr, flags, want, lab uint32 }{ // flags is clone's args[0]; want for default, lab for syslab
-		{unix.SYS_MOUNT, 0, eperm, allow},
-		{unix.SYS_UMOUNT2, 0, eperm, allow},
-		{unix.SYS_FSOPEN, 0, eperm, allow},
-		{unix.SYS_MOVE_MOUNT, 0, eperm, allow},
-		{unix.SYS_MOUNT_SETATTR, 0, eperm, allow},
-		{unix.SYS_UNSHARE, 0, eperm, allow},
-		{unix.SYS_SETNS, 0, eperm, allow},
-		{unix.SYS_PTRACE, 0, eperm, allow},
-		{unix.SYS_CLONE, unix.CLONE_NEWUSER, eperm, allow},
-		{unix.SYS_CLONE, unix.CLONE_NEWNS | unix.CLONE_VM, eperm, allow},
-		{unix.SYS_CLONE, unix.CLONE_VM | unix.CLONE_VFORK | uint32(unix.SIGCHLD), allow, allow},
-		{unix.SYS_CLONE, unix.CLONE_THREAD | unix.CLONE_VM | unix.CLONE_SIGHAND, allow, allow},
-		{unix.SYS_CLONE3, 0, enosys, enosys},
-		{unix.SYS_BPF, 0, eperm, eperm},
-		{unix.SYS_PERF_EVENT_OPEN, 0, eperm, eperm},
-		{unix.SYS_IO_URING_SETUP, 0, eperm, eperm},
-		{unix.SYS_USERFAULTFD, 0, eperm, eperm},
-		{unix.SYS_KEYCTL, 0, eperm, eperm},
-		{unix.SYS_KEXEC_LOAD, 0, eperm, eperm},
-		{unix.SYS_FINIT_MODULE, 0, eperm, eperm},
-		{unix.SYS_READ, 0, allow, allow},
-		{0xffffffff, 0, allow, allow}, // nr -1, a tracer skipping the syscall
+	type call struct{ nr, a0, a1, a2, want, lab uint32 } // want for default, lab for syslab
+	calls := []call{
+		{unix.SYS_CLONE, unix.CLONE_NEWUSER, 0, 0, eperm, allow},
+		{unix.SYS_CLONE, unix.CLONE_NEWNS | unix.CLONE_VM, 0, 0, eperm, allow},
+		{unix.SYS_CLONE, unix.CLONE_VM | unix.CLONE_VFORK | uint32(unix.SIGCHLD), 0, 0, allow, allow},
+		{unix.SYS_CLONE, unix.CLONE_THREAD | unix.CLONE_VM | unix.CLONE_SIGHAND, 0, 0, allow, allow},
+		{unix.SYS_CLONE3, 0, 0, 0, enosys, enosys},
+		{unix.SYS_READ, 0, 0, 0, allow, allow},
+		{0xffffffff, 0, 0, 0, allow, allow}, // nr -1, a tracer skipping the syscall
+		{unix.SYS_SOCKET, unix.AF_NETLINK, unix.SOCK_RAW, unix.NETLINK_NETFILTER, eperm, eperm},
+		{unix.SYS_SOCKET, unix.AF_NETLINK, unix.SOCK_RAW, unix.NETLINK_ROUTE, allow, allow},  // ip link, ip route
+		{unix.SYS_SOCKET, unix.AF_INET, unix.SOCK_RAW, unix.NETLINK_NETFILTER, allow, allow}, // ping's raw socket, protocol 12 is PUP
+		{unix.SYS_SOCKET, unix.AF_VSOCK, unix.SOCK_STREAM, 0, eperm, eperm},
+		{unix.SYS_SOCKET, unix.AF_ALG, unix.SOCK_SEQPACKET, 0, eperm, eperm},
+	}
+	for _, nr := range []uint32{unix.SYS_MOUNT, unix.SYS_UMOUNT2, unix.SYS_FSOPEN, unix.SYS_MOVE_MOUNT, unix.SYS_MOUNT_SETATTR, unix.SYS_UNSHARE, unix.SYS_SETNS, unix.SYS_PTRACE} {
+		calls = append(calls, call{nr: nr, want: eperm, lab: allow})
+	}
+	for _, nr := range []uint32{unix.SYS_BPF, unix.SYS_PERF_EVENT_OPEN, unix.SYS_IO_URING_SETUP, unix.SYS_USERFAULTFD, unix.SYS_KEYCTL, unix.SYS_KEXEC_LOAD, unix.SYS_FINIT_MODULE} {
+		calls = append(calls, call{nr: nr, want: eperm, lab: eperm})
 	}
 	for _, syslab := range []bool{false, true} {
 		raw, err := seccompFilter(syslab)
@@ -777,7 +697,7 @@ func TestSeccompFilter(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		run := func(audit, nr uint32, args ...uint32) uint32 {
+		run := func(audit, nr uint32, args ...uint32) uint32 { // one word per argument
 			// seccomp_data; the VM loads big-endian where the kernel loads
 			// native order, so each word goes big-endian where a
 			// little-endian kernel keeps it
@@ -798,19 +718,8 @@ func TestSeccompFilter(t *testing.T) {
 			if syslab {
 				want = c.lab
 			}
-			if got := run(auditArch, c.nr, c.flags); got != want {
-				t.Errorf("syslab=%v nr %d(%#x) = %#x, want %#x", syslab, c.nr, c.flags, got, want)
-			}
-		}
-		for _, c := range []struct{ nr, a0, a1, a2, want uint32 }{
-			{unix.SYS_SOCKET, unix.AF_NETLINK, unix.SOCK_RAW, unix.NETLINK_NETFILTER, eperm},
-			{unix.SYS_SOCKET, unix.AF_NETLINK, unix.SOCK_RAW, unix.NETLINK_ROUTE, allow},  // ip link, ip route
-			{unix.SYS_SOCKET, unix.AF_INET, unix.SOCK_RAW, unix.NETLINK_NETFILTER, allow}, // ping's raw socket, protocol 12 is PUP
-			{unix.SYS_SOCKET, unix.AF_VSOCK, unix.SOCK_STREAM, 0, eperm},
-			{unix.SYS_SOCKET, unix.AF_ALG, unix.SOCK_SEQPACKET, 0, eperm},
-		} {
-			if got := run(auditArch, c.nr, c.a0, c.a1, c.a2); got != c.want {
-				t.Errorf("syslab=%v nr %d(%d, %d, %d) = %#x, want %#x", syslab, c.nr, c.a0, c.a1, c.a2, got, c.want)
+			if got := run(auditArch, c.nr, c.a0, c.a1, c.a2); got != want {
+				t.Errorf("syslab=%v nr %d(%#x, %d, %d) = %#x, want %#x", syslab, c.nr, c.a0, c.a1, c.a2, got, want)
 			}
 		}
 		if got := run(unix.AUDIT_ARCH_I386, unix.SYS_READ, 0); got != kill {

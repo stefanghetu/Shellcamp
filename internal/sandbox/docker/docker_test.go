@@ -3,10 +3,10 @@ package docker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -44,10 +44,6 @@ func TestDriver(t *testing.T) {
 
 	if err := d.Create(ctx, sandbox.Spec{ID: id, Image: "alpine", Limits: sandbox.Limits{MemoryMB: 128, CPUMillis: 500, Pids: 64}}); err != nil {
 		t.Fatal("repeated Create:", err)
-	}
-	if err := d.Create(ctx, sandbox.Spec{ID: id + "-nolimits", Image: "alpine"}); err == nil {
-		d.Destroy(ctx, id+"-nolimits")
-		t.Fatal("Create without limits succeeded")
 	}
 	if procs, err := d.Processes(ctx, id); err != nil || len(procs) != 0 {
 		t.Fatalf("fresh sandbox Processes = %v, %v; want none", procs, err)
@@ -113,7 +109,7 @@ func TestDriver(t *testing.T) {
 func TestDriverEdges(t *testing.T) {
 	d, ctx, id := start(t, sandbox.ProfileDefault, 64, "none")
 
-	// output past maxOutput must not change the exit code
+	// output past MaxOutput must not change the exit code
 	if code, _, err := d.RunScript(ctx, id, "head -c 200000 /dev/zero | tr '\\0' a; exit 0"); err != nil || code != 0 {
 		t.Errorf("big output: code=%d err=%v, want 0", code, err)
 	}
@@ -122,19 +118,13 @@ func TestDriverEdges(t *testing.T) {
 	tctx, tcancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	d.RunScript(tctx, id, "while :; do :; done")
 	tcancel()
-	for i := 0; ; i++ { // docker and the kernel act a moment late
-		procs, err := d.Processes(ctx, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !slices.ContainsFunc(procs, func(p sandbox.Process) bool { return strings.HasPrefix(p.Cmdline, "/bin/sh -c while") }) {
-			break
-		}
-		if i == 30 {
-			t.Error("script still running 3 s after its timeout")
-			break
-		}
+	procs, err := d.Processes(ctx, id)
+	for i := 0; i < 30 && len(procs) > 0; i++ { // docker and the kernel act a moment late
 		time.Sleep(100 * time.Millisecond)
+		procs, err = d.Processes(ctx, id)
+	}
+	if err != nil || len(procs) != 0 {
+		t.Errorf("still running 3 s after the timeout: %v, %v", procs, err)
 	}
 
 	// the OOM killer takes the shell: reason must be OOM
@@ -169,11 +159,7 @@ func TestSyslab(t *testing.T) {
 		t.Fatal(err)
 	}
 	var capEff uint64
-	for _, line := range strings.Split(string(out), "\n") {
-		if f := strings.Fields(line); len(f) == 2 && f[0] == "CapEff:" {
-			capEff, _ = strconv.ParseUint(f[1], 16, 64)
-		}
-	}
+	fmt.Sscanf(string(out), "CapEff:\t%x", &capEff)
 	const netAdmin, sysPtrace, sysAdmin = 1 << 12, 1 << 19, 1 << 21 // bits from linux/capability.h
 	if capEff&netAdmin == 0 || capEff&sysPtrace == 0 || capEff&sysAdmin != 0 || !strings.Contains(string(out), "Seccomp:\t0") {
 		t.Fatalf("syslab caps/seccomp wrong:\n%s", out)

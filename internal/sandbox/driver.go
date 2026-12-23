@@ -70,3 +70,19 @@ type Driver interface {
 	// RunScript runs inside the sandbox, so its result is untrusted. that could be something like a fork bomb
 	RunScript(ctx context.Context, id, source string) (exitCode int, output []byte, err error)
 }
+
+// What a driver returns at most of a file and of a script's output.
+const (
+	MaxFile   = 1 << 20
+	MaxOutput = 64 << 10
+)
+
+// ReadOutput reads all of a script's output and keeps the start: a script that
+// is not read to its end blocks on a full pipe.
+func ReadOutput(r io.Reader) ([]byte, error) {
+	out, err := io.ReadAll(io.LimitReader(r, MaxOutput))
+	if err == nil {
+		_, err = io.Copy(io.Discard, r)
+	}
+	return out, err
+}

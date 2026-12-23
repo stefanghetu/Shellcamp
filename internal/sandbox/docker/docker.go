@@ -5,7 +5,6 @@ package docker
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 
 	"github.com/containerd/errdefs"
@@ -15,11 +14,7 @@ import (
 	"github.com/ursus161/shellcamp/internal/sandbox"
 )
 
-const (
-	label       = "shellcamp.session"
-	maxFileSize = 1 << 20  // ReadFile cap
-	maxOutput   = 64 << 10 // RunScript output cap
-)
+const label = "shellcamp.session"
 
 type Driver struct {
 	c       *client.Client
@@ -29,7 +24,7 @@ type Driver struct {
 // New takes the docker network sandboxes join: "none" isolates them,
 // "bridge" gives them docker's NAT and DNS.
 func New(network string) (*Driver, error) {
-	c, err := client.New(client.FromEnv, client.WithAPIVersionNegotiation())
+	c, err := client.New(client.FromEnv)
 	if err != nil {
 		return nil, err
 	}
@@ -39,9 +34,6 @@ func New(network string) (*Driver, error) {
 func name(id string) string { return "shellcamp-s-" + id }
 
 func (d *Driver) Create(ctx context.Context, s sandbox.Spec) error {
-	if s.Limits.MemoryMB == 0 || s.Limits.CPUMillis == 0 || s.Limits.Pids == 0 {
-		return errors.New("sandbox: memory, cpu and pids limits must be set") // docker reads 0 as unlimited
-	}
 	mem := int64(s.Limits.MemoryMB) << 20
 	hc := &container.HostConfig{
 		NetworkMode: container.NetworkMode(d.network),

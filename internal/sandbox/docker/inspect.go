@@ -2,7 +2,6 @@ package docker
 
 import (
 	"archive/tar"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -47,7 +46,7 @@ func (d *Driver) ReadFile(ctx context.Context, id, p string) ([]byte, error) {
 			}
 			continue
 		}
-		data, err := io.ReadAll(io.LimitReader(tr, maxFileSize))
+		data, err := io.ReadAll(io.LimitReader(tr, sandbox.MaxFile))
 		res.Content.Close()
 		return data, err
 	}
@@ -93,18 +92,14 @@ func (d *Driver) RunScript(ctx context.Context, id, source string) (int, []byte,
 	}
 	stop := context.AfterFunc(ctx, h.Close) // timeout cuts the stream
 	defer stop()
-	var buf bytes.Buffer
-	_, err = io.Copy(&buf, io.LimitReader(h.Reader, maxOutput))
-	if err == nil {
-		_, err = io.Copy(io.Discard, h.Reader) // drain past the cap, closing early broke the exit code
-	}
+	out, err := sandbox.ReadOutput(h.Reader)
 	h.Close()
 	if ctx.Err() != nil {
-		return 0, buf.Bytes(), ctx.Err()
+		return 0, out, ctx.Err()
 	}
 	if err != nil && !errors.Is(err, net.ErrClosed) {
-		return 0, buf.Bytes(), err
+		return 0, out, err
 	}
 	code, err := d.exitCode(context.WithoutCancel(ctx), execID)
-	return code, buf.Bytes(), err
+	return code, out, err
 }

@@ -2,6 +2,7 @@
 package testdb
 
 import (
+	"context"
 	"crypto/rand"
 	"net/url"
 	"os"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"gorm.io/gorm"
 
 	"github.com/ursus161/shellcamp/internal/db"
@@ -35,12 +37,8 @@ func New(t testing.TB) *gorm.DB {
 		t.Fatal(err)
 	}
 	u.Path = "/" + name
-	g := open(t, u.String())
-	t.Cleanup(func() {
-		closeDB(g)
-		exec(t, admin, "DROP DATABASE "+name+" WITH (FORCE)")
-		closeDB(admin)
-	})
+	pool := open(t, u.String())
+	t.Cleanup(func() { exec(t, admin, "DROP DATABASE "+name+" WITH (FORCE)") })
 	_, self, _, _ := runtime.Caller(0)
 	files, err := filepath.Glob(filepath.Join(filepath.Dir(self), "../../migrations/*.up.sql")) // sorted
 	if err != nil || len(files) == 0 {
@@ -51,33 +49,27 @@ func New(t testing.TB) *gorm.DB {
 		if err != nil {
 			t.Fatal(err)
 		}
-		exec(t, g, string(sql))
+		exec(t, pool, string(sql))
 	}
-	return g
-}
-
-func open(t testing.TB, url string) *gorm.DB {
-	t.Helper()
-	g, err := db.Open(url)
+	g, err := db.Wrap(pool)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return g
 }
 
-func exec(t testing.TB, g *gorm.DB, sql string) {
-	t.Helper()
-	d, err := g.DB()
+func open(t testing.TB, url string) *pgxpool.Pool {
+	pool, err := pgxpool.New(context.Background(), url)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := d.Exec(sql); err != nil {
-		t.Fatal(err)
-	}
+	t.Cleanup(pool.Close)
+	return pool
 }
 
-func closeDB(g *gorm.DB) {
-	if d, err := g.DB(); err == nil {
-		d.Close()
+func exec(t testing.TB, pool *pgxpool.Pool, sql string) {
+	t.Helper()
+	if _, err := pool.Exec(context.Background(), sql); err != nil {
+		t.Fatal(err)
 	}
 }
