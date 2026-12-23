@@ -1,5 +1,4 @@
-// package daemon serves SandboxService on top of a sandbox.Driver and keeps
-// the session state the driver does not: scrollback, deadlines, attached clients.
+// package daemon serves SandboxService over a sandbox.Driver, adding scrollback, deadlines and clients.
 package daemon
 
 import (
@@ -27,7 +26,7 @@ import (
 const (
 	setupTimeout  = time.Minute
 	statsInterval = 2 * time.Second
-	reserveMB     = 512 // of the host's memory, never given to a new sandbox
+	reserveMB     = 512 // host memory kept back from sandboxes
 )
 
 var validID = regexp.MustCompile(`^[a-z0-9-]{1,64}$`) // also names the container
@@ -40,7 +39,7 @@ type session struct {
 	once sync.Once
 	end  *pb.AttachEnd // set before done is closed
 	done chan struct{} // closed when the shell ends or the session is destroyed
-	gone chan struct{} // closed when the session is destroyed
+	gone chan struct{} // closed only when the session is destroyed
 }
 
 func (s *session) finish(end *pb.AttachEnd) {
@@ -57,15 +56,15 @@ type Server struct {
 
 	mu       sync.Mutex // guards sessions, reserved, ids and closing
 	sessions map[string]*session
-	reserved int                // slots held by creates still in the driver
+	reserved int                // creates still in the driver
 	ids      map[string]*idLock // one Create or destroy per id at a time
 	closing  bool
-	creates  sync.WaitGroup // reserved slots, Close waits for them
+	creates  sync.WaitGroup
 }
 
 type idLock struct {
-	ch    chan struct{} // one slot, a channel so waiters can give up on ctx
-	users int           // holders and waiters, the entry goes when it drops to 0
+	ch    chan struct{} // a channel, so waiters can give up on ctx
+	users int           // holders and waiters; the entry goes at 0
 }
 
 func New(d sandbox.Driver, maxSessions, maxStarting int) *Server {
@@ -73,7 +72,7 @@ func New(d sandbox.Driver, maxSessions, maxStarting int) *Server {
 		sessions: map[string]*session{}, ids: map[string]*idLock{}}
 }
 
-// lock serializes work on one id and returns the unlock, or ctx's error.
+// lock serializes work on one id; returns the unlock or ctx's error.
 func (s *Server) lock(ctx context.Context, id string) (func(), error) {
 	s.mu.Lock()
 	l := s.ids[id]
@@ -99,16 +98,16 @@ func (s *Server) lock(ctx context.Context, id string) (func(), error) {
 	}
 }
 
-// Close refuses new creates and waits for those in flight, so a DestroyAll after it sees their sandboxes.
-// shortcut: no timeout of its own, relies on the driver honoring setupTimeout; add a ctx if a driver hangs.
+// Close refuses new creates and waits for those in flight, so DestroyAll sees their sandboxes.
+// shortcut: no own timeout, relies on setupTimeout, add a ctx if a driver hangs.
 func (s *Server) Close() {
 	s.mu.Lock()
-	s.closing = true // every creates.Add happened under mu before this, so Wait cannot race an Add
+	s.closing = true // creates.Add runs under mu, so Wait cannot race an Add
 	s.mu.Unlock()
 	s.creates.Wait()
 }
 
-// grpcErr keeps driver details out of gRPC codes: missing things are NotFound, the rest Internal.
+// grpcErr picks the gRPC code: missing things are NotFound, the rest Internal.
 func grpcErr(err error) error {
 	if errors.Is(err, sandbox.ErrNotFound) {
 		return status.Error(codes.NotFound, err.Error())
@@ -119,8 +118,7 @@ func grpcErr(err error) error {
 	return status.Error(codes.Internal, err.Error())
 }
 
-// DestroyAll removes every sandbox the driver knows. Run at start and stop:
-// sessions do not survive the daemon.
+// DestroyAll removes every sandbox the driver knows; sessions do not survive the daemon.
 func (s *Server) DestroyAll(ctx context.Context) error {
 	ids, err := s.d.List(ctx)
 	if err != nil {
@@ -186,7 +184,7 @@ func (s *Server) Create(ctx context.Context, req *pb.CreateRequest) (*pb.CreateR
 		return nil, status.Error(codes.ResourceExhausted, "no room for another session")
 	}
 	var sess *session
-	defer func() { // the slot turns into the session, or frees on failure
+	defer func() {
 		s.mu.Lock()
 		s.reserved--
 		if sess != nil {
@@ -196,7 +194,7 @@ func (s *Server) Create(ctx context.Context, req *pb.CreateRequest) (*pb.CreateR
 		s.creates.Done()
 	}()
 
-	select { // nothing exists yet, so a client hanging up here may cancel
+	select { // nothing exists yet, so a hang-up may cancel
 	case s.starting <- struct{}{}:
 		defer func() { <-s.starting }()
 	case <-ctx.Done():
@@ -213,7 +211,7 @@ func (s *Server) Create(ctx context.Context, req *pb.CreateRequest) (*pb.CreateR
 	if req.Profile == pb.Profile_PROFILE_SYSLAB {
 		spec.Profile = sandbox.ProfileSyslab
 	}
-	// the sandbox outlives this RPC, so a client hanging up must not cancel setup
+	// the sandbox outlives this RPC, so a hang-up must not cancel setup
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), setupTimeout)
 	defer cancel()
 	if err := s.d.Create(ctx, spec); err != nil {
@@ -237,7 +235,6 @@ func (s *Server) Create(ctx context.Context, req *pb.CreateRequest) (*pb.CreateR
 	return &pb.CreateResponse{}, nil
 }
 
-// pump copies shell output into the scrollback until the shell ends.
 func pump(sess *session) {
 	io.Copy(sess.out, sess.term)
 	ctx, cancel := context.WithTimeout(context.Background(), setupTimeout)
@@ -253,10 +250,10 @@ func pump(sess *session) {
 	sess.finish(end) // no-op when destroy got there first
 }
 
-// destroy removes id's session and sandbox. A non-nil want limits it to that session:
-// a deadline timer that fired while a destroy held the id must spare a session re-created since.
+// destroy removes id's session and sandbox; non-nil want limits it to that session.
+// a deadline timer that fired during a destroy must spare a session re-created since.
 func (s *Server) destroy(ctx context.Context, id string, reason pb.EndReason, want *session) error {
-	unlock, err := s.lock(ctx, id) // after a Create of the same id, so the sandbox it made goes too
+	unlock, err := s.lock(ctx, id) // after a Create of the same id, so its sandbox goes too
 	if err != nil {
 		return err
 	}
@@ -275,7 +272,7 @@ func (s *Server) destroy(ctx context.Context, id string, reason pb.EndReason, wa
 		sess.term.Close()
 		close(sess.gone)
 	}
-	return s.d.Destroy(ctx, id) // also for unknown ids, cleans leftovers
+	return s.d.Destroy(ctx, id) // also cleans leftovers of unknown ids
 }
 
 func (s *Server) Destroy(ctx context.Context, req *pb.DestroyRequest) (*pb.DestroyResponse, error) {
@@ -313,7 +310,7 @@ func (s *Server) Attach(stream grpc.BidiStreamingServer[pb.AttachRequest, pb.Att
 	if rw && start.Cols > 0 && start.Rows > 0 {
 		sess.term.Resize(start.Cols, start.Rows)
 	}
-	go func() { // ends with the stream
+	go func() {
 		for rw {
 			req, err := stream.Recv()
 			if err != nil {
@@ -370,7 +367,7 @@ func (s *Server) Stats(req *pb.StatsRequest, stream grpc.ServerStreamingServer[p
 	for {
 		st, err := s.d.Stats(stream.Context(), req.SessionId)
 		select {
-		case <-sess.gone: // destroyed meanwhile, a driver error here is expected
+		case <-sess.gone: // destroyed meanwhile, so a driver error is expected
 			return nil
 		default:
 		}

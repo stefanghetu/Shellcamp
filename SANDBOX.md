@@ -13,8 +13,8 @@ How the native driver (`internal/sandbox/native`) confines a session, and what i
 | network namespace | loopback only | any network, the host and the LAN included | `TestNativeEscape` |
 | cgroup v2 | `memory.max`, no swap, `memory.oom.group`, `pids.max`, `cpu.max`; init is born inside | fork bombs, memory and CPU hogs; an OOM ends that sandbox only | `TestNative` |
 | filesystem | read-only image, writes go to a tmpfs of fixed size (256 MB by default), counted as the sandbox's memory; `nodev` | changing the image, filling the host's disk | `TestNativeEscape` (size) |
-| capabilities | Docker's default set as the bounding set | what the user namespace still allows root, e.g. network setup | `TestNative` |
-| `no_new_privs` | on every shell and script | setuid and file capabilities | `TestNative` |
+| capabilities | Docker's default set as the bounding set | what the user namespace still allows root, e.g. network setup | `TestNativeEscape` |
+| `no_new_privs` | on every shell and script | setuid and file capabilities | `TestNativeEscape` |
 | seccomp | see below; on every thread of init, inherited by all shells | kernel code with a record of escapes | `TestSeccompFilter`, `TestNative`, `TestNativeEscape` |
 | masked `/proc` | `kcore`, `keys`, `timer_list` and others under `/dev/null` or an empty tmpfs | host details | `TestNativeEscape` (`kcore`) |
 

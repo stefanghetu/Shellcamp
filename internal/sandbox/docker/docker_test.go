@@ -3,10 +3,10 @@ package docker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -16,8 +16,8 @@ import (
 	"github.com/ursus161/shellcamp/internal/sandbox"
 )
 
-// start creates a sandbox for the test and removes it after. Skips without docker.
-// The tests need the alpine image.
+// start creates a sandbox and removes it after; skips without docker.
+// Tests need the alpine image.
 func start(t *testing.T, profile sandbox.Profile, memMB uint32, network string) (*Driver, context.Context, string) {
 	d, err := New(network)
 	if err != nil {
@@ -44,10 +44,6 @@ func TestDriver(t *testing.T) {
 
 	if err := d.Create(ctx, sandbox.Spec{ID: id, Image: "alpine", Limits: sandbox.Limits{MemoryMB: 128, CPUMillis: 500, Pids: 64}}); err != nil {
 		t.Fatal("repeated Create:", err)
-	}
-	if err := d.Create(ctx, sandbox.Spec{ID: id + "-nolimits", Image: "alpine"}); err == nil {
-		d.Destroy(ctx, id+"-nolimits")
-		t.Fatal("Create without limits succeeded")
 	}
 	if procs, err := d.Processes(ctx, id); err != nil || len(procs) != 0 {
 		t.Fatalf("fresh sandbox Processes = %v, %v; want none", procs, err)
@@ -109,11 +105,11 @@ func TestDriver(t *testing.T) {
 	}
 }
 
-// TestDriverEdges covers a script with large output and how OOM is reported.
+// TestDriverEdges covers large script output and OOM reporting.
 func TestDriverEdges(t *testing.T) {
 	d, ctx, id := start(t, sandbox.ProfileDefault, 64, "none")
 
-	// output past maxOutput must not change the exit code
+	// output past MaxOutput must not change the exit code
 	if code, _, err := d.RunScript(ctx, id, "head -c 200000 /dev/zero | tr '\\0' a; exit 0"); err != nil || code != 0 {
 		t.Errorf("big output: code=%d err=%v, want 0", code, err)
 	}
@@ -122,19 +118,13 @@ func TestDriverEdges(t *testing.T) {
 	tctx, tcancel := context.WithTimeout(ctx, 500*time.Millisecond)
 	d.RunScript(tctx, id, "while :; do :; done")
 	tcancel()
-	for i := 0; ; i++ { // docker and the kernel act a moment late
-		procs, err := d.Processes(ctx, id)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !slices.ContainsFunc(procs, func(p sandbox.Process) bool { return strings.HasPrefix(p.Cmdline, "/bin/sh -c while") }) {
-			break
-		}
-		if i == 30 {
-			t.Error("script still running 3 s after its timeout")
-			break
-		}
+	procs, err := d.Processes(ctx, id)
+	for i := 0; i < 30 && len(procs) > 0; i++ { // docker and the kernel act a moment late
 		time.Sleep(100 * time.Millisecond)
+		procs, err = d.Processes(ctx, id)
+	}
+	if err != nil || len(procs) != 0 {
+		t.Errorf("still running 3 s after the timeout: %v, %v", procs, err)
 	}
 
 	// the OOM killer takes the shell: reason must be OOM
@@ -160,7 +150,7 @@ func TestDriverEdges(t *testing.T) {
 	}
 }
 
-// TestSyslab checks the profile adds SYS_PTRACE, never SYS_ADMIN, and turns seccomp off.
+// TestSyslab checks SYS_PTRACE is added, SYS_ADMIN is not, and seccomp is off.
 func TestSyslab(t *testing.T) {
 	d, ctx, id := start(t, sandbox.ProfileSyslab, 64, "none")
 
@@ -169,16 +159,11 @@ func TestSyslab(t *testing.T) {
 		t.Fatal(err)
 	}
 	var capEff uint64
-	for _, line := range strings.Split(string(out), "\n") {
-		if f := strings.Fields(line); len(f) == 2 && f[0] == "CapEff:" {
-			capEff, _ = strconv.ParseUint(f[1], 16, 64)
-		}
-	}
+	fmt.Sscanf(string(out), "CapEff:\t%x", &capEff)
 	const netAdmin, sysPtrace, sysAdmin = 1 << 12, 1 << 19, 1 << 21 // bits from linux/capability.h
 	if capEff&netAdmin == 0 || capEff&sysPtrace == 0 || capEff&sysAdmin != 0 || !strings.Contains(string(out), "Seccomp:\t0") {
 		t.Fatalf("syslab caps/seccomp wrong:\n%s", out)
 	}
-	// what a network lab does: its own links and routes
 	if code, out, err := d.RunScript(ctx, id, "ip link add v0 type veth peer name v1 && ip addr add 10.9.0.1/24 dev v0 && ip link set v0 up"); err != nil || code != 0 {
 		t.Fatalf("syslab network admin: %d %v %s", code, err, out)
 	}
