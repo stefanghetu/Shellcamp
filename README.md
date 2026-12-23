@@ -55,7 +55,7 @@ make daemon  # build and run shellcampd on $XDG_RUNTIME_DIR/shellcamp/shellcampd
 
 Sandboxes have no network by default. `bin/shellcampd -docker-network bridge` gives docker sandboxes internet through NAT (ping, apt, git); they can then also reach the host and the LAN, so keep it to dev machines.
 
-For a network lab: `docker build -t shellcamp-net images/net`, then `bin/api -image shellcamp-net -syslab`. syslab adds NET_ADMIN, so sessions can make links, addresses and routes in their own network namespace. The native driver blocks nftables for every profile: no firewall labs needed, and its kernel code has a record of escapes. `ip netns` also needs SYS_ADMIN, which only the native driver gives (docker has no user namespace to contain it).
+For a network lab: `docker build -t shellcamp-net images/net`, then `bin/api -dev-user admin -image shellcamp-net -syslab`. syslab adds NET_ADMIN, so sessions can make links, addresses and routes in their own network namespace. The native driver blocks nftables for every profile: no firewall labs needed, and its kernel code has a record of escapes. `ip netns` also needs SYS_ADMIN, which only the native driver gives (docker has no user namespace to contain it).
 
 With the daemon running, drive it by hand:
 
@@ -66,11 +66,13 @@ sc check s1 '{"checks":[{"portListening":{"port":80}}]}'
 sc rm s1
 ```
 
-Browser terminal: `make api` next to the daemon, open http://localhost:8080, press Start. No login yet, every request is the same dev user.
+Sessions: `make api` next to the daemon and a seeded database, then `curl -X POST localhost:8080/api/v1/labs/1/sessions`. There is no login yet: `-dev-user` makes every request that user, only on a loopback `-addr`; without it the session routes answer 401. `-image` replaces the image of every lab. Behind a real name, list it in `-host`: other Host headers are refused.
+
+Sessions last 1 h, extended by 15 min twice at most, and end after 15 min without a keystroke. The `sessions` table is the desired state: an api restart keeps them, and every 30 s api closes what is over or lost and destroys sandboxes without a live row.
 
 ### Native driver
 
-Needs root. Images live under `-images` (default `/var/lib/shellcamp/images`), each unpacked in `<name>/<version>/rootfs`, owned by uid 100000 (root inside; host 100000-165535 maps to 0-65535). `create` takes `name:version`, `latest` without a version, and the images below it, stacked with overlayfs; a layer can be a full rootfs or only the difference, as an overlayfs upper directory leaves it. The docker driver takes the same names as tags, with the base inside. Make `alpine` from Docker (util-linux >= 2.39 and the `uidmap` package):
+Needs root. Images live under `-images` (default `/var/lib/shellcamp/images`), each unpacked in `<name>/<version>/rootfs`, owned by uid 100000 (root inside; host 100000-165535 maps to 0-65535). A lab gets the image `slug:version` of its `images` row, stacked on the chain of `base_image_id`; a layer can be a full rootfs or only the difference, as an overlayfs upper directory leaves it. A slug ending in `-syslab` runs with the syslab profile. The docker driver takes the same names as tags, with the base inside. Make `alpine` from Docker (util-linux >= 2.39 and the `uidmap` package):
 
 ```
 sudo apt-get install -y uidmap
@@ -92,14 +94,16 @@ sudo bin/sandboxctl create s1 && sudo bin/sandboxctl attach s1
 
 Each sandbox is born in cgroup v2 `/sys/fs/cgroup/shellcamp-sandboxes/s-<id>` (memory without swap, pids, cpu). `-cgroup` moves that below another directory, which must hold no processes. On start it destroys leftovers of a crashed run. How sandboxes are confined, and the known limits: [SANDBOX.md](SANDBOX.md).
 
-Under systemd (>= 254), with the binaries in `/opt/shellcamp/bin` and the image above:
+Under systemd (>= 254), with the binaries in `/opt/shellcamp/bin`, the image above and a database owned by `shellcamp`:
 
 ```
 sudo useradd --system shellcamp
+sudo install -d /etc/shellcamp
+printf 'PGHOST=/run/postgresql\nPGDATABASE=shellcamp\n' | sudo tee /etc/shellcamp/api.env
 echo fs.inotify.max_user_instances=1048576 | sudo tee /etc/sysctl.d/60-shellcamp.conf && sudo sysctl --system  # see SANDBOX.md
-sudo cp deploy/shellcampd.service /etc/systemd/system/
+sudo cp deploy/*.service /etc/systemd/system/
 sudo systemctl daemon-reload
-sudo systemctl enable --now shellcampd
+sudo systemctl enable --now shellcampd shellcamp-api
 ```
 
 ## Layout
@@ -109,9 +113,10 @@ sudo systemctl enable --now shellcampd
 - `internal/sandbox/native/`: the native driver and shellcamp-init's agent
 - `internal/sandbox/docker/`: the Docker driver, the fallback runtime
 - `internal/sandbox/checks/`: lab step checks, shared by every driver
-- `deploy/`: the systemd unit of the daemon
+- `deploy/`: systemd units for the daemon and the api
 - `internal/daemon/`: the gRPC server: sessions, scrollback, deadlines
-- `internal/api/`: REST, the terminal WebSocket proxy, session policy
-- `web/player/`: the browser terminal page, embedded into api
+- `internal/session/`: sessions: handlers, session policy, repository, the terminal WebSocket proxy, reconciliation
+- `internal/api/`: assembles the HTTP server
+- `web/player/`: the browser terminal page
 - `cmd/shellcampd/`, `cmd/sandboxctl/`, `cmd/shellcamp-init/`: the daemon, its dev CLI and the sandbox PID 1
 - `cmd/api/`: the api server
