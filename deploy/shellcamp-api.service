@@ -1,0 +1,25 @@
+[Unit]
+Description=Shellcamp api
+Wants=shellcampd.service
+After=network.target postgresql.service shellcampd.service
+
+[Service]
+# PGHOST, PGUSER, PGDATABASE, PGPASSWORD: -db= reads them, a url would show the password in ps
+EnvironmentFile=/etc/shellcamp/api.env
+ExecStart=/opt/shellcamp/bin/api -db= -daemon-socket /run/shellcamp/shellcampd.sock
+User=shellcamp
+# it exits when postgres or the daemon is not up yet
+Restart=on-failure
+RestartSec=5
+
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallFilter=@system-service
+
+[Install]
+WantedBy=multi-user.target

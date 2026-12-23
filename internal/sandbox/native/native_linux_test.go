@@ -382,7 +382,7 @@ func newNative(t *testing.T) (d *Driver, images, state, exe string) {
 			t.Error(err)
 		}
 	})
-	d, err = New(images, state, exe)
+	d, err = New(images, state, exe, "/sys/fs/cgroup")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -467,7 +467,7 @@ kill -ALRM 1; sleep 1; echo alive-$((3*3))
 	}
 	term.Write([]byte("echo ok-$((6*7)) $(id -u) $(hostname) $(stty size) $(pwd); exit 3\n"))
 	all, _ := io.ReadAll(term) // ends with EIO once the shell is gone
-	if !strings.Contains(string(all), "ok-42 0 shellcamp 30 100") {
+	if !strings.Contains(string(all), "ok-42 0 shellcamp 30 100 /root") {
 		t.Fatalf("terminal output %q", all)
 	}
 	if code, oom, err := term.Wait(ctx); err != nil || code != 3 || oom {
@@ -545,7 +545,7 @@ kill -ALRM 1; sleep 1; echo alive-$((3*3))
 		t.Errorf("Stats under fork bomb = %+v, %v", s, err)
 	}
 	// a restarted daemon tears down what the last one left
-	if d2, err := New(images, state, exe); err != nil || len(d2.boxes) != 0 {
+	if d2, err := New(images, state, exe, "/sys/fs/cgroup"); err != nil || len(d2.boxes) != 0 {
 		t.Fatalf("New over a live sandbox = %v", err)
 	}
 	if _, err := os.Stat(cg); !errors.Is(err, fs.ErrNotExist) {
@@ -612,12 +612,21 @@ true`)
 }
 
 // TestNativeLeaks creates and destroys $SHELLCAMP_CYCLES sandboxes (20 if
-// unset); newNative checks what is left at the end.
+// unset); newNative checks what is left at the end. The sandboxes go in a
+// cgroup below the root, like a unit's delegated one.
 func TestNativeLeaks(t *testing.T) {
-	d, _, _, _ := newNative(t)
+	outer, images, state, exe := newNative(t)
+	d, err := New(images, state, exe, outer.parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := os.Remove(d.parent); err != nil {
+			t.Error(err)
+		}
+	}()
 	cycles := 20
 	if v := os.Getenv("SHELLCAMP_CYCLES"); v != "" {
-		var err error
 		if cycles, err = strconv.Atoi(v); err != nil {
 			t.Fatal(err)
 		}

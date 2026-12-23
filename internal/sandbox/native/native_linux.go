@@ -50,9 +50,10 @@ type Driver struct {
 	boxes               map[string]*box
 }
 
-// New takes the image root, a directory for per-sandbox mounts and the
-// shellcamp-init binary.
-func New(images, state, init string) (*Driver, error) {
+// New takes the image root, a directory for per-sandbox mounts, the
+// shellcamp-init binary and the cgroup v2 dir its own cgroup goes in, which
+// must hold no processes unless it is the root.
+func New(images, state, init, cgroup string) (*Driver, error) {
 	if os.Geteuid() != 0 {
 		return nil, errors.New("native driver needs root")
 	}
@@ -77,8 +78,7 @@ func New(images, state, init string) (*Driver, error) {
 	if !validName.MatchString(name) {
 		return nil, fmt.Errorf("native: state dir %s does not make a cgroup name", state)
 	}
-	// shortcut: cgroup root fixed to /sys/fs/cgroup, add a flag when the daemon runs in a delegated systemd subtree.
-	d := &Driver{images: images, state: state, init: init, parent: filepath.Join("/sys/fs/cgroup", name), boxes: map[string]*box{}}
+	d := &Driver{images: images, state: state, init: init, parent: filepath.Join(cgroup, name), boxes: map[string]*box{}}
 	if err := os.MkdirAll(d.parent, 0o755); err != nil {
 		return nil, err
 	}
