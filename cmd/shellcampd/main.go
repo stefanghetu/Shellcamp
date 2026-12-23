@@ -79,8 +79,8 @@ func run(socket, driver, images, cgroup, network string, maxSessions, maxStartin
 	if err := gs.Serve(lis); err != nil {
 		return err
 	}
-	srv.Close()         // a create still in the driver would make a sandbox DestroyAll misses
-	return destroyAll() // sandboxes would outlive their deadline timers otherwise
+	srv.Close()         // an in-flight create would leave a sandbox DestroyAll misses
+	return destroyAll() // else sandboxes outlive their deadline timers
 }
 
 func newDriver(driver, images, cgroup, network string) (sandbox.Driver, error) {
@@ -92,7 +92,7 @@ func newDriver(driver, images, cgroup, network string) (sandbox.Driver, error) {
 		if err != nil {
 			return nil, err
 		}
-		// not under the socket dir: sandboxes must traverse the state dir, never the socket's
+		// not under the socket dir, which sandboxes must never traverse.
 		return native.New(images, "/run/shellcamp-sandboxes", filepath.Join(filepath.Dir(exe), "shellcamp-init"), cgroup)
 	}
 	return nil, errors.New("unknown driver " + driver)

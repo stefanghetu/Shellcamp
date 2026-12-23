@@ -1,5 +1,4 @@
-// Package checks verifies lab steps from the sandbox state through the
-// driver's check primitives, so every driver shares one implementation.
+// Package checks verifies lab steps through the driver's check primitives.
 package checks
 
 import (
@@ -20,8 +19,8 @@ const (
 	maxScriptTimeout = 30 * time.Second
 )
 
-// Run checks each step condition in order. A driver error aborts the whole
-// call: it means the sandbox could not be read, not that the step failed.
+// Run checks each condition in order.
+// A driver error aborts the call; it is not a failed step.
 func Run(ctx context.Context, d sandbox.Driver, id string, checks []*pb.Check) ([]*pb.CheckResult, error) {
 	out := make([]*pb.CheckResult, len(checks))
 	for i, c := range checks {
@@ -30,7 +29,7 @@ func Run(ctx context.Context, d sandbox.Driver, id string, checks []*pb.Check) (
 			return nil, err
 		}
 		_, script := c.Kind.(*pb.Check_Script)
-		out[i] = &pb.CheckResult{Passed: ok, Untrusted: script} // a script runs inside, root can fake it
+		out[i] = &pb.CheckResult{Passed: ok, Untrusted: script} // root inside the sandbox can fake a script
 		if !ok {
 			out[i].Message = msg
 		}

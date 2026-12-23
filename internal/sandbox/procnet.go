@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -23,4 +24,14 @@ func ParseListeningPorts(data []byte) []uint16 {
 		}
 	}
 	return ports
+}
+
+// Key reads key from a flat keyed cgroup file, lines of "key value".
+func Key(data []byte, key string) (uint64, error) {
+	for line := range strings.Lines(string(data)) {
+		if f := strings.Fields(line); len(f) == 2 && f[0] == key {
+			return strconv.ParseUint(f[1], 10, 64)
+		}
+	}
+	return 0, fmt.Errorf("no %s in the cgroup file", key)
 }

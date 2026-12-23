@@ -2,7 +2,6 @@ package docker
 
 import (
 	"archive/tar"
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -23,7 +22,7 @@ import (
 func (d *Driver) ReadFile(ctx context.Context, id, p string) ([]byte, error) {
 	for range 8 { // follow at most 8 symlinks, docker cp does not
 		res, err := d.c.CopyFromContainer(ctx, name(id), client.CopyFromContainerOptions{SourcePath: p})
-		if errdefs.IsNotFound(err) { // docker says not found for a missing container too
+		if errdefs.IsNotFound(err) { // also when the container is missing
 			if _, err := d.c.ContainerInspect(ctx, name(id), client.ContainerInspectOptions{}); errdefs.IsNotFound(err) {
 				return nil, sandbox.ErrNotFound
 			}
@@ -32,7 +31,7 @@ func (d *Driver) ReadFile(ctx context.Context, id, p string) ([]byte, error) {
 		if err != nil {
 			return nil, err
 		}
-		tr := tar.NewReader(res.Content) // docker sends the file as a tar archive
+		tr := tar.NewReader(res.Content)
 		h, err := tr.Next()
 		if err != nil {
 			res.Content.Close()
@@ -47,7 +46,7 @@ func (d *Driver) ReadFile(ctx context.Context, id, p string) ([]byte, error) {
 			}
 			continue
 		}
-		data, err := io.ReadAll(io.LimitReader(tr, maxFileSize))
+		data, err := io.ReadAll(io.LimitReader(tr, sandbox.MaxFile))
 		res.Content.Close()
 		return data, err
 	}
@@ -61,7 +60,7 @@ func (d *Driver) Processes(ctx context.Context, id string) ([]sandbox.Process, e
 	}
 	rows := res.Processes // sorted by pid
 	if len(rows) >= 2 && strings.HasPrefix(rows[0][1], "/sbin/docker-init") {
-		rows = rows[2:] // the two oldest are the keep-alive (docker-init, sleep), checks must not see them
+		rows = rows[2:] // skips keep-alive docker-init and sleep; checks must not see them
 	}
 	out := make([]sandbox.Process, 0, len(rows))
 	for _, r := range rows {
@@ -83,7 +82,7 @@ func (d *Driver) ListeningPorts(ctx context.Context, id string) ([]uint16, error
 func (d *Driver) RunScript(ctx context.Context, id, source string) (int, []byte, error) {
 	cmd := []string{"/bin/sh", "-c", source}
 	if dl, ok := ctx.Deadline(); ok {
-		// docker cannot kill an exec, so the script carries its own timeout (busybox and coreutils both have it)
+		// docker cannot kill an exec; the script's own timeout (busybox, coreutils) does.
 		secs := int(time.Until(dl)/time.Second) + 1 // rounds up, never 0
 		cmd = append([]string{"timeout", "-s", "KILL", strconv.Itoa(secs)}, cmd...)
 	}
@@ -93,18 +92,14 @@ func (d *Driver) RunScript(ctx context.Context, id, source string) (int, []byte,
 	}
 	stop := context.AfterFunc(ctx, h.Close) // timeout cuts the stream
 	defer stop()
-	var buf bytes.Buffer
-	_, err = io.Copy(&buf, io.LimitReader(h.Reader, maxOutput))
-	if err == nil {
-		_, err = io.Copy(io.Discard, h.Reader) // drain past the cap, closing early broke the exit code
-	}
+	out, err := sandbox.ReadOutput(h.Reader)
 	h.Close()
 	if ctx.Err() != nil {
-		return 0, buf.Bytes(), ctx.Err()
+		return 0, out, ctx.Err()
 	}
 	if err != nil && !errors.Is(err, net.ErrClosed) {
-		return 0, buf.Bytes(), err
+		return 0, out, err
 	}
 	code, err := d.exitCode(context.WithoutCancel(ctx), execID)
-	return code, buf.Bytes(), err
+	return code, out, err
 }

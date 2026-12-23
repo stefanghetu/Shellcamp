@@ -17,8 +17,8 @@ const (
 )
 
 // ParseSpec reads lab_steps.check_spec: {"checks": [{"fileExists": {"path": "/root/a"}}, ...]},
-// the JSON form of CheckRequest without the session. A spec that could never
-// pass is an error, whose text is meant for the lab's author.
+// the JSON form of CheckRequest without the session.
+// A spec that can never pass is an error.
 func ParseSpec(raw []byte) ([]*pb.Check, error) {
 	var req pb.CheckRequest
 	if err := protojson.Unmarshal(raw, &req); err != nil {

@@ -5,8 +5,6 @@ import (
 	"context"
 	"errors"
 	"net"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/moby/moby/client"
@@ -56,11 +54,11 @@ func (d *Driver) exitCode(ctx context.Context, execID string) (int, error) {
 }
 
 type terminal struct {
-	net.Conn                 // write = keystrokes, close ends the exec stream
+	net.Conn                 // write = keystrokes; close ends the stream
 	r          *bufio.Reader // may already hold bytes past the HTTP headers
 	d          *Driver
 	id, execID string
-	oomBefore  uint64 // oom_kill count at spawn, so older OOMs do not count
+	oomBefore  uint64 // oom_kill count at spawn; older OOMs do not count
 }
 
 func (t *terminal) Read(p []byte) (int, error) { return t.r.Read(p) }
@@ -78,21 +76,16 @@ func (t *terminal) Wait(ctx context.Context) (int, bool, error) {
 	if code != 137 { // 128 + SIGKILL, what the OOM killer sends
 		return code, false, nil
 	}
-	// docker's OOMKilled flag is set late and never cleared, the cgroup counter is exact
+	// docker's OOMKilled flag is late and sticky; the cgroup counter is exact.
 	n, err := t.d.oomKills(ctx, t.id)
 	return code, err != nil || n > t.oomBefore, nil
 }
 
-// oomKills reads oom_kill from the container's cgroup v2 memory.events.
+// oomKills reads oom_kill from the cgroup v2 memory.events.
 func (d *Driver) oomKills(ctx context.Context, id string) (uint64, error) {
 	_, out, err := d.RunScript(ctx, id, "cat /sys/fs/cgroup/memory.events")
 	if err != nil {
 		return 0, err
 	}
-	for _, line := range strings.Split(string(out), "\n") {
-		if f := strings.Fields(line); len(f) == 2 && f[0] == "oom_kill" {
-			return strconv.ParseUint(f[1], 10, 64)
-		}
-	}
-	return 0, errors.New("no oom_kill in memory.events")
+	return sandbox.Key(out, "oom_kill")
 }
