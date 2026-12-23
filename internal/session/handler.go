@@ -6,6 +6,7 @@ import (
 	"strconv"
 
 	"github.com/gin-gonic/gin"
+	"github.com/jackc/pgx/v5/pgconn"
 )
 
 type Handler struct {
@@ -62,6 +63,9 @@ func answer(c *gin.Context, code int, body any, err error) {
 	if !errors.As(err, &e) {
 		log.Printf("%s %s: %v", c.Request.Method, c.FullPath(), err)
 		e = &Error{Status: 500, Message: "something went wrong"}
+		if down := new(pgconn.ConnectError); errors.As(err, &down) {
+			e = &Error{Status: 503, Message: "the database is down, try again later"}
+		}
 	}
 	if e.Status == 503 {
 		c.Header("Retry-After", "30")

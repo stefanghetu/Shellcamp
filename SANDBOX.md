@@ -35,7 +35,7 @@ syslab exposes much more of the kernel: mounts, nested user namespaces, network 
 
 ## Lifecycle
 
-1. **Create**: cgroup with its limits, tmpfs, overlay, then clone into the new namespaces and that cgroup. Init builds `/proc` and `/dev`, pivots, drops capabilities, loads the filter and answers `ready`. A failure at any step undoes the previous ones.
+1. **Create**: refused when the daemon is at `-max-sessions`, or the host would be left with under 512 MB available. Then cgroup with its limits, tmpfs, overlay, then clone into the new namespaces and that cgroup. Init builds `/proc` and `/dev`, pivots, drops capabilities, loads the filter and answers `ready`. A failure at any step undoes the previous ones.
 2. **Run**: the daemon keeps the shell's PTY and 256 KB of scrollback, so a session survives a closed browser, not a stopped daemon.
 3. **Destroy**, by request or at the deadline: `cgroup.kill`, wait until the cgroup is empty, unmount, remove the cgroup. It is idempotent, and a failed one can be retried.
 4. **Daemon stop or crash**: a stop destroys every sandbox; after a crash the kernel kills each init with its parent, and the next start removes what is left.
