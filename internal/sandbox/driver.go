@@ -53,7 +53,8 @@ type Process struct {
 	Cmdline string // argv joined by spaces
 }
 
-// Driver holds no session state: scrollback and deadlines live in the daemon.
+// Driver holds no session state: scrollback and deadlines live in the daemon,
+// which also runs one Create or Destroy of an id at a time.
 type Driver interface {
 	Create(ctx context.Context, spec Spec) error
 	// Destroy is idempotent: an unknown id is not an error.

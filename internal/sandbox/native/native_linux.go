@@ -10,13 +10,11 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"maps"
 	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -44,9 +42,8 @@ var (
 
 type Driver struct {
 	images, state, init string
-	parent              string // this driver's cgroup v2 dir, sandboxes go in s-<id>
-	mu                  sync.Mutex
-	boxes               map[string]*box
+	parent              string   // this driver's cgroup v2 dir, sandboxes go in s-<id>
+	boxes               sync.Map // id -> *box
 }
 
 // New takes the image root, a directory for per-sandbox mounts, the
@@ -71,7 +68,7 @@ func New(images, state, init, cgroup string) (*Driver, error) {
 	if !validName.MatchString(name) {
 		return nil, fmt.Errorf("native: state dir %s does not make a cgroup name", state)
 	}
-	d := &Driver{images: images, state: state, init: init, parent: filepath.Join(cgroup, name), boxes: map[string]*box{}}
+	d := &Driver{images: images, state: state, init: init, parent: filepath.Join(cgroup, name)}
 	if err := os.MkdirAll(d.parent, 0o755); err != nil {
 		return nil, err
 	}
@@ -105,47 +102,28 @@ func New(images, state, init, cgroup string) (*Driver, error) {
 
 func (d *Driver) Create(ctx context.Context, s sandbox.Spec) error {
 	if !validName.MatchString(s.ID) {
-		return errors.New("native: bad id or image name")
+		return errors.New("native: bad id")
 	}
-	d.mu.Lock()
-	if b, err := d.settle(ctx, s.ID); err != nil || b != nil {
-		d.mu.Unlock()
+	if _, ok := d.boxes.Load(s.ID); ok {
+		return nil
+	}
+	var lower []string
+	for _, image := range append([]string{s.Image}, s.Base...) {
+		dir, err := d.rootfs(image)
+		if err != nil {
+			return err
+		}
+		lower = append(lower, dir)
+	}
+	if err := d.teardown(ctx, s.ID, nil); err != nil { // leftovers of a failed Create
 		return err
 	}
-	// a placeholder, so the slow start does not hold d.mu and List shows the id
-	p := &box{starting: make(chan struct{})}
-	d.boxes[s.ID] = p
-	d.mu.Unlock()
-	b, err := d.create(ctx, s)
-	d.mu.Lock()
-	if err == nil {
-		d.boxes[s.ID] = b
-	} else {
-		delete(d.boxes, s.ID)
+	b, err := d.start(ctx, strings.Join(lower, ":"), s)
+	if err != nil {
+		return errors.Join(err, d.teardown(context.WithoutCancel(ctx), s.ID, nil))
 	}
-	d.mu.Unlock()
-	close(p.starting)
-	return err
-}
-
-// settle waits out a Create in flight for id and returns its box, nil if
-// none. d.mu is held, and released while waiting.
-func (d *Driver) settle(ctx context.Context, id string) (*box, error) {
-	for {
-		b := d.boxes[id]
-		if b == nil || b.starting == nil {
-			return b, nil
-		}
-		d.mu.Unlock()
-		select {
-		case <-b.starting:
-		case <-ctx.Done():
-		}
-		d.mu.Lock()
-		if ctx.Err() != nil {
-			return nil, ctx.Err()
-		}
-	}
+	d.boxes.Store(s.ID, b)
+	return nil
 }
 
 // rootfs finds <images>/<name>/<version>/rootfs of name:version, "latest" without a version.
@@ -169,25 +147,6 @@ func (d *Driver) rootfs(image string) (string, error) {
 		return "", fmt.Errorf("native: %s must be a directory owned by uid %d, see README", dir, hostID)
 	}
 	return dir, nil
-}
-
-func (d *Driver) create(ctx context.Context, s sandbox.Spec) (*box, error) {
-	var lower []string
-	for _, image := range append([]string{s.Image}, s.Base...) {
-		dir, err := d.rootfs(image)
-		if err != nil {
-			return nil, err
-		}
-		lower = append(lower, dir)
-	}
-	if err := d.teardown(ctx, s.ID, nil); err != nil { // leftovers of a failed Create
-		return nil, err
-	}
-	b, err := d.start(ctx, strings.Join(lower, ":"), s)
-	if err != nil {
-		return nil, errors.Join(err, d.teardown(context.WithoutCancel(ctx), s.ID, nil))
-	}
-	return b, nil
 }
 
 // start makes the cgroup, mounts the overlay root and clones shellcamp-init
@@ -305,19 +264,13 @@ func (d *Driver) Destroy(ctx context.Context, id string) error {
 	if !validName.MatchString(id) {
 		return nil // never created
 	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	b, err := d.settle(ctx, id) // a starting box is torn down once it is up
-	if err != nil {
-		return err // still listed, so a later Destroy retries
-	}
-	delete(d.boxes, id)
-	// a cancelled caller must not leave the mounts and cgroup of a box List no longer shows
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second) // short: d.mu is held
+	b, _ := d.box(id)
+	// a cancelled caller must not leave half of it; on an error it stays listed, so a later Destroy retries
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 	defer cancel()
-	err = d.teardown(ctx, id, b)
-	if err != nil && b != nil {
-		d.boxes[id] = b // so List keeps it and a later Destroy retries
+	err := d.teardown(ctx, id, b)
+	if err == nil {
+		d.boxes.Delete(id)
 	}
 	return err
 }
@@ -362,10 +315,9 @@ func (d *Driver) teardown(ctx context.Context, id string, b *box) error {
 	return nil
 }
 
-func (d *Driver) List(ctx context.Context) ([]string, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return slices.Collect(maps.Keys(d.boxes)), nil
+func (d *Driver) List(ctx context.Context) (ids []string, _ error) {
+	d.boxes.Range(func(id, _ any) bool { ids = append(ids, id.(string)); return true })
+	return ids, nil
 }
 
 func (d *Driver) cgroup(id string) string {
@@ -373,10 +325,8 @@ func (d *Driver) cgroup(id string) string {
 }
 
 func (d *Driver) box(id string) (*box, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if b := d.boxes[id]; b != nil && b.starting == nil {
-		return b, nil
+	if b, ok := d.boxes.Load(id); ok {
+		return b.(*box), nil
 	}
 	return nil, sandbox.ErrNotFound
 }

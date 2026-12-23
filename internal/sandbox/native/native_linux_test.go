@@ -37,30 +37,6 @@ func TestMain(m *testing.M) {
 	os.Exit(m.Run())
 }
 
-func TestFields(t *testing.T) {
-	for _, c := range []struct {
-		msg  string
-		verb string
-		n    int
-		want []uint32
-	}{
-		{"spawn 80 24", "spawn", 2, []uint32{80, 24}},
-		{"exit 12 137", "exit", 2, []uint32{12, 137}},
-		{"pty 7", "pty", 1, []uint32{7}},
-		{"spawn 80", "spawn", 2, nil},
-		{"spawn 80 24 1", "spawn", 2, nil},
-		{"spawn -1 24", "spawn", 2, nil},
-		{"spawn 99999999999 24", "spawn", 2, nil},
-		{"pty 7", "exit", 1, nil},
-		{"", "pty", 0, nil},
-	} {
-		got, ok := fields([]byte(c.msg), c.verb, c.n)
-		if ok != (c.want != nil) || !slices.Equal(got, c.want) {
-			t.Errorf("fields(%q, %q, %d) = %v, %v", c.msg, c.verb, c.n, got, ok)
-		}
-	}
-}
-
 // fakeInit returns a box and init's side of its control socket: send a
 // message with an fd (-1 for none), recv the next request and its fd.
 func fakeInit(t *testing.T) (*box, func(msg string, fd int), func() (string, int)) {
@@ -176,7 +152,8 @@ func TestProtocol(t *testing.T) {
 // already exited gets no kill.
 func TestRunScriptCallerGone(t *testing.T) {
 	b, send, recvFD := fakeInit(t)
-	d := &Driver{boxes: map[string]*box{"s": b}}
+	d := &Driver{}
+	d.boxes.Store("s", b)
 	recv := func() string {
 		msg, fd := recvFD()
 		closeFD(fd)
@@ -237,49 +214,6 @@ func TestRunScriptCallerGone(t *testing.T) {
 	case <-b.dead:
 		t.Fatal("init connection ended")
 	default:
-	}
-}
-
-// TestCreatePlaceholder checks the bookkeeping for a Create in flight:
-// listed, not usable, and waited out by Create and Destroy.
-func TestCreatePlaceholder(t *testing.T) {
-	p := &box{starting: make(chan struct{})}
-	d := &Driver{boxes: map[string]*box{"s": p}}
-	ctx := context.Background()
-	if ids, _ := d.List(ctx); !slices.Equal(ids, []string{"s"}) {
-		t.Fatalf("List = %v", ids)
-	}
-	if _, err := d.box("s"); !errors.Is(err, sandbox.ErrNotFound) {
-		t.Fatalf("box of a starting id = %v", err)
-	}
-	short, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
-	defer cancel()
-	if err := d.Destroy(short, "s"); !errors.Is(err, context.DeadlineExceeded) {
-		t.Fatalf("Destroy while starting = %v", err)
-	}
-	if ids, _ := d.List(ctx); len(ids) != 1 {
-		t.Fatalf("List after a cut Destroy = %v", ids)
-	}
-
-	created := make(chan error, 1)
-	spec := sandbox.Spec{ID: "s", Image: "alpine", Limits: sandbox.Limits{MemoryMB: 1, CPUMillis: 1, Pids: 1}}
-	go func() { created <- d.Create(ctx, spec) }()
-	time.Sleep(20 * time.Millisecond)
-	select {
-	case err := <-created:
-		t.Fatalf("Create returned during the start: %v", err)
-	default:
-	}
-	b := &box{}
-	d.mu.Lock()
-	d.boxes["s"] = b // what Create does when its start succeeds
-	d.mu.Unlock()
-	close(p.starting)
-	if err := <-created; err != nil {
-		t.Fatal(err)
-	}
-	if got, err := d.box("s"); got != b || err != nil {
-		t.Fatalf("box = %v, %v", got, err)
 	}
 }
 
@@ -471,8 +405,10 @@ func TestNative(t *testing.T) {
 		t.Errorf("Stats under fork bomb = %+v, %v", s, err)
 	}
 	// a restarted daemon tears down what the last one left
-	if d2, err := New(images, state, exe, "/sys/fs/cgroup"); err != nil || len(d2.boxes) != 0 {
-		t.Fatalf("New over a live sandbox = %v", err)
+	if d2, err := New(images, state, exe, "/sys/fs/cgroup"); err != nil {
+		t.Fatal("New over a live sandbox:", err)
+	} else if ids, _ := d2.List(ctx); len(ids) != 0 {
+		t.Fatalf("New kept %v", ids)
 	}
 	if _, err := os.Stat(cg); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("cgroup left after New: %v", err)

@@ -33,8 +33,6 @@ type box struct {
 	replies chan reply
 	dead    chan struct{}        // closed when the agent connection ends
 	shells  map[uint32]*terminal // by pid inside, only read touches it
-
-	starting chan struct{} // set only on Create's placeholder, closed once it is replaced or gone
 }
 
 type reply struct {
