@@ -23,22 +23,32 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - name: alpine image, for docker and native tests
+      - name: images, for docker and native tests
         # README recipe: unshare --map-users runs newuidmap, which needs uidmap and root's subuid/subgid range.
-        # tar fails on the device nodes it cannot create, so the result is checked instead.
+        # shortcut: ubuntu-base and ubuntu-syslab stand in for the real rootfs images, use those once they are built.
         run: |
           sudo apt-get update -q
           sudo apt-get install -y uidmap
           echo root:100000:65536 | sudo tee -a /etc/subuid /etc/subgid
-          docker pull alpine
-          sudo install -d -o 100000 -g 100000 /var/lib/shellcamp/images/alpine
-          c=$(docker create alpine)
-          docker export "$c" | sudo unshare --map-users=0:100000:65536 --map-groups=0:100000:65536 \
-            --setuid 0 --setgid 0 tar -x -C /var/lib/shellcamp/images/alpine || true
-          docker rm "$c"
-          test -x /var/lib/shellcamp/images/alpine/bin/busybox
+          docker pull -q alpine
+          docker pull -q ubuntu:24.04
+          docker tag ubuntu:24.04 ubuntu-base:24.04
+          printf 'FROM ubuntu:24.04\nRUN apt-get update -q && apt-get install -yq strace\n' | docker build -q -t ubuntu-syslab:24.04 -
+          for image in alpine:latest ubuntu-base:24.04 ubuntu-syslab:24.04; do
+            rootfs=/var/lib/shellcamp/images/${image%:*}/${image#*:}/rootfs
+            sudo install -d -o 100000 -g 100000 $rootfs
+            c=$(docker create $image)
+            docker export "$c" | sudo unshare --map-users=0:100000:65536 --map-groups=0:100000:65536 \
+              --setuid 0 --setgid 0 tar -x --exclude='dev/*' -C $rootfs
+            docker rm "$c"
+          done
       - run: go vet ./... && go test ./...
       - name: native driver as root
         run: |
           go test -c -o native.test ./internal/sandbox/native
           sudo ./native.test -test.run TestNative -test.v
+      - name: every lab solved, from the browser's side down to a native sandbox
+        run: |
+          make build
+          go test -c -o internal/session/session.test ./internal/session
+          cd internal/session && sudo TEST_DB_URL="$TEST_DB_URL" SHELLCAMP_LABS=native ./session.test -test.run TestLabs -test.v

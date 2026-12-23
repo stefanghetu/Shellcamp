@@ -68,19 +68,23 @@ sc rm s1
 
 Browser terminal: `make api` next to the daemon and a seeded database, open http://localhost:8080/play. There is no login yet: `-dev-user` makes every request that user, only on a loopback `-addr`; without it the session routes answer 401. `-image` replaces the image of every lab. Behind a real name, list it in `-host`: other Host headers are refused.
 
+`/live` lists the sessions running now, to watch read-only: all of them for an admin, who can also stop them, those of their classes for a teacher.
+
+`make labs` loads the runtime labs of `labs/runtime.sql` after `make seed`. They need the images `ubuntu-base:24.04` and, for the last two, `ubuntu-syslab:24.04` with strace. `SHELLCAMP_LABS=docker go test -run TestLabs ./internal/session` solves each of them in a real sandbox, with `TEST_DB_URL` set as in `make test`.
+
 Sessions last 1 h, extended by 15 min twice at most, and end after 15 min without a keystroke. The `sessions` table is the desired state: an api restart keeps them, and every 30 s api closes what is over or lost and destroys sandboxes without a live row.
 
 ### Native driver
 
-Needs root. Images live under `-images` (default `/var/lib/shellcamp/images`), one unpacked rootfs per directory, owned by uid 100000 (root inside; host 100000-165535 maps to 0-65535). Make `alpine` from Docker (util-linux >= 2.39 and the `uidmap` package; tar complains about device nodes, fine as long as `bin/busybox` exists after):
+Needs root. Images live under `-images` (default `/var/lib/shellcamp/images`), each unpacked in `<name>/<version>/rootfs`, owned by uid 100000 (root inside; host 100000-165535 maps to 0-65535). A lab gets the image `slug:version` of its `images` row, stacked on the chain of `base_image_id`; a layer can be a full rootfs or only the difference, as an overlayfs upper directory leaves it. A slug ending in `-syslab` runs with the syslab profile. The docker driver takes the same names as tags, with the base inside. Make `alpine` from Docker (util-linux >= 2.39 and the `uidmap` package):
 
 ```
 sudo apt-get install -y uidmap
 grep -q '^root:100000:65536$' /etc/subuid || echo root:100000:65536 | sudo tee -a /etc/subuid /etc/subgid
-sudo install -d -o 100000 -g 100000 /var/lib/shellcamp/images/alpine
+sudo install -d -o 100000 -g 100000 /var/lib/shellcamp/images/alpine/latest/rootfs
 c=$(docker create alpine)
 docker export $c | sudo unshare --map-users=0:100000:65536 --map-groups=0:100000:65536 \
-  --setuid 0 --setgid 0 tar -x -C /var/lib/shellcamp/images/alpine
+  --setuid 0 --setgid 0 tar -x --exclude='dev/*' -C /var/lib/shellcamp/images/alpine/latest/rootfs
 docker rm $c
 ```
 
@@ -117,6 +121,7 @@ sudo systemctl enable --now shellcampd shellcamp-api
 - `internal/daemon/`: the gRPC server: sessions, scrollback, deadlines
 - `internal/session/`: sessions: handlers, session policy, repository, the terminal WebSocket proxy, reconciliation
 - `internal/api/`: assembles the HTTP server
-- `web/player/`: the browser terminal page, embedded into api
+- `web/player/`: the browser terminal and the live sessions page, embedded into api
+- `labs/`: the labs about processes, signals, pipes, descriptors, memory, strace and namespaces
 - `cmd/shellcampd/`, `cmd/sandboxctl/`, `cmd/shellcamp-init/`: the daemon, its dev CLI and the sandbox PID 1
 - `cmd/api/`: the api server

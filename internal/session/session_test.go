@@ -20,6 +20,7 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 	"google.golang.org/grpc/status"
 	"google.golang.org/grpc/test/bufconn"
+	"gorm.io/gorm"
 
 	"github.com/ursus161/shellcamp/internal/api"
 	"github.com/ursus161/shellcamp/internal/testdb"
@@ -209,9 +210,16 @@ func setup(t *testing.T, f *fakeDaemon) *world {
 
 	f.set()
 	f.starts = make(chan *pb.AttachStart, 10)
+	w := serve(t, db, f)
+	w.f = f
+	return w
+}
+
+// serve puts the session routes on top of a daemon.
+func serve(t *testing.T, db *gorm.DB, daemon pb.SandboxServiceServer) *world {
 	lis := bufconn.Listen(1 << 20)
 	gs := grpc.NewServer()
-	pb.RegisterSandboxServiceServer(gs, f)
+	pb.RegisterSandboxServiceServer(gs, daemon)
 	go gs.Serve(lis)
 	t.Cleanup(gs.Stop)
 	conn, err := grpc.NewClient("passthrough:///bufnet",
@@ -230,7 +238,7 @@ func setup(t *testing.T, f *fakeDaemon) *world {
 	gin.SetMode(gin.TestMode)
 	srv := httptest.NewServer(api.Handler([]string{"127.0.0.1"}, nil, NewHandler(s, who).Register))
 	t.Cleanup(srv.Close)
-	return &world{t, f, s, srv.URL}
+	return &world{t, nil, s, srv.URL}
 }
 
 // reply is any answer of the session routes.
