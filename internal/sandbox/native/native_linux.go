@@ -34,6 +34,7 @@ const (
 	defaultTmpfsMB = 256
 	maxMsg         = 128     // agent messages are untrusted, a longer one ends the connection
 	maxFileSize    = 1 << 20 // ReadFile cap
+	maxCmdline     = 4 << 10 // per process: argv can be megabytes, shared by every fork
 	controllers    = "+cpu +memory +pids"
 )
 
@@ -464,7 +465,12 @@ func (d *Driver) Processes(ctx context.Context, id string) ([]sandbox.Process, e
 		if err != nil || pid == b.cmd.Process.Pid {
 			continue
 		}
-		cmd, err := os.ReadFile(filepath.Join("/proc", s, "cmdline"))
+		f, err := os.Open(filepath.Join("/proc", s, "cmdline"))
+		if err != nil {
+			continue // exited meanwhile
+		}
+		cmd, err := io.ReadAll(io.LimitReader(f, maxCmdline))
+		f.Close()
 		if err != nil || len(cmd) == 0 {
 			continue // exited meanwhile, or a zombie
 		}

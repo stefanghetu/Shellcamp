@@ -104,7 +104,8 @@ func (b *box) read() {
 		select {
 		case b.replies <- r:
 		default: // nobody asked
-			if r.t != nil {
+			if r.t != nil { // forgotten too, or a rogue init fills the daemon's memory
+				delete(b.shells, r.t.pid)
 				r.t.Close()
 			}
 		}

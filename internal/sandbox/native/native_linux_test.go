@@ -153,6 +153,11 @@ func TestProtocol(t *testing.T) {
 
 	t2 := pty("pty 8")
 	defer t2.Close()
+	null, _ = os.Open("/dev/null")
+	defer null.Close()
+	for i := range 9 { // nobody asked: at most the one buffered reply is kept
+		send(fmt.Sprintf("pty %d", 100+i), int(null.Fd()))
+	}
 	send(strings.Repeat("x", maxMsg+1), -1) // too long: the daemon stops trusting init
 	if _, _, err := t2.Wait(ctx); !errors.Is(err, errInitGone) {
 		t.Fatalf("Wait after junk = %v", err)
@@ -161,6 +166,9 @@ func TestProtocol(t *testing.T) {
 	case <-b.dead:
 	case <-ctx.Done():
 		t.Fatal("reader still running after junk")
+	}
+	if len(b.shells) > 2 {
+		t.Errorf("%d terminals kept, want t2 and one reply", len(b.shells))
 	}
 }
 
@@ -476,6 +484,18 @@ kill -ALRM 1; sleep 1; echo alive-$((3*3))
 		if err != nil || !strings.Contains(string(status), want) {
 			t.Errorf("no %q in script output %q, %v", want, status, err)
 		}
+	}
+	// a process cannot make the daemon hold megabytes of its argv
+	if _, _, err := d.RunScript(ctx, id, `sh -c 'sleep 9 #' $(head -c 100000 /dev/zero | tr '\0' b) >/dev/null 2>&1 &`); err != nil {
+		t.Error(err)
+	}
+	if !eventually(func() bool {
+		p, _ := d.Processes(ctx, id)
+		return slices.ContainsFunc(p, func(p sandbox.Process) bool {
+			return strings.Contains(p.Cmdline, " bbb") && len(p.Cmdline) <= maxCmdline
+		})
+	}) {
+		t.Error("no process with a cut command line")
 	}
 	if code, out, err := d.RunScript(ctx, id, "head -c 200000 /dev/zero | tr '\\0' a"); err != nil || code != 0 || len(out) != maxOutput {
 		t.Errorf("big output: %d, %d bytes, %v; want 0, %d bytes", code, len(out), err, maxOutput)
