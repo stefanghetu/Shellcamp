@@ -465,7 +465,7 @@ kill -ALRM 1; sleep 1; echo alive-$((3*3))
 			t.Errorf("no %q in %q", want, out)
 		}
 	}
-	term.Write([]byte("echo ok-$((6*7)) $(id -u) $(hostname) $(stty size); exit 3\n"))
+	term.Write([]byte("echo ok-$((6*7)) $(id -u) $(hostname) $(stty size) $(pwd); exit 3\n"))
 	all, _ := io.ReadAll(term) // ends with EIO once the shell is gone
 	if !strings.Contains(string(all), "ok-42 0 shellcamp 30 100") {
 		t.Fatalf("terminal output %q", all)
@@ -475,8 +475,8 @@ kill -ALRM 1; sleep 1; echo alive-$((3*3))
 	}
 	term.Close()
 
-	if code, out, err := d.RunScript(ctx, id, "echo hi; exit 4"); err != nil || code != 4 || string(out) != "hi\n" {
-		t.Errorf("RunScript = %d, %q, %v; want 4, hi", code, out, err)
+	if code, out, err := d.RunScript(ctx, id, "pwd; exit 4"); err != nil || code != 4 || string(out) != "/root\n" {
+		t.Errorf("RunScript = %d, %q, %v; want 4, /root", code, out, err)
 	}
 	// confined like a shell, stdin empty, stderr in the output
 	_, status, err := d.RunScript(ctx, id, "grep -E 'CapBnd|NoNewPrivs|Seccomp:' /proc/self/status; cat; echo err >&2")

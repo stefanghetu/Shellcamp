@@ -235,7 +235,7 @@ func spawn(cols, rows uint32, shells map[int]bool) error {
 		sh = "/bin/bash"
 	}
 	pid, err := syscall.ForkExec(sh, []string{sh, "-l"}, &syscall.ProcAttr{
-		Dir:   "/",
+		Dir:   home(),
 		Env:   shellEnv,
 		Files: []uintptr{slave, slave, slave},
 		Sys:   &syscall.SysProcAttr{Setsid: true, Setctty: true, Ctty: 0},
@@ -245,6 +245,14 @@ func spawn(cols, rows uint32, shells map[int]bool) error {
 	}
 	shells[pid] = true
 	return send(fmt.Appendf(nil, "pty %d", pid), unix.UnixRights(master))
+}
+
+// home is where shells and scripts start: $HOME, or / without one.
+func home() string {
+	if fi, err := os.Stat("/root"); err != nil || !fi.IsDir() {
+		return "/"
+	}
+	return "/root"
 }
 
 // run starts /bin/sh -c with the source read from src, in its own process
@@ -268,7 +276,7 @@ func run(src int, shells map[int]bool) error {
 	defer unix.Close(p[0])
 	// shortcut: source travels as an argv string, so it is capped by MAX_ARG_STRLEN (128 KiB) and E2BIG past it; feed it on a fd if checks grow that big.
 	pid, err := syscall.ForkExec("/bin/sh", []string{"/bin/sh", "-c", string(source)}, &syscall.ProcAttr{
-		Dir:   "/",
+		Dir:   home(),
 		Env:   shellEnv,
 		Files: []uintptr{uintptr(null), uintptr(p[1]), uintptr(p[1])},
 		Sys:   &syscall.SysProcAttr{Setsid: true},
