@@ -41,7 +41,6 @@ type session struct {
 	once sync.Once
 	end  *pb.AttachEnd // set before done is closed
 	done chan struct{} // closed when the shell ends or the session is destroyed
-	gone chan struct{} // closed only when the session is destroyed
 }
 
 func (s *session) finish(end *pb.AttachEnd) {
@@ -62,57 +61,36 @@ type Server struct {
 
 	starting chan struct{} // bounds driver starts in flight
 
-	mu       sync.Mutex // guards sessions, reserved, ids and closing
-	sessions map[string]*session
-	reserved int                // creates still in the driver
-	ids      map[string]*idLock // one Create or destroy per id at a time
-	closing  bool
-	creates  sync.WaitGroup
-}
+	busy sync.Map // id -> channel closed when its Create or destroy is over
 
-type idLock struct {
-	ch    chan struct{} // a channel, so waiters can give up on ctx
-	users int           // holders and waiters; the entry goes at 0
+	mu       sync.Mutex
+	sessions map[string]*session // nil while the driver starts it
 }
 
 func New(d sandbox.Driver, maxSessions, maxStarting int) *Server {
-	return &Server{d: d, maxSessions: maxSessions, starting: make(chan struct{}, max(1, maxStarting)),
-		sessions: map[string]*session{}, ids: map[string]*idLock{}}
+	return &Server{d: d, maxSessions: maxSessions, starting: make(chan struct{}, max(1, maxStarting)), sessions: map[string]*session{}}
+}
+
+// GRPC serves s. Its Stop waits for creates in flight, so a DestroyAll after it misses no sandbox.
+func (s *Server) GRPC() *grpc.Server {
+	gs := grpc.NewServer(grpc.WaitForHandlers(true))
+	pb.RegisterSandboxServiceServer(gs, s)
+	return gs
 }
 
 // lock serializes work on one id; returns the unlock or ctx's error.
 func (s *Server) lock(ctx context.Context, id string) (func(), error) {
-	s.mu.Lock()
-	l := s.ids[id]
-	if l == nil {
-		l = &idLock{ch: make(chan struct{}, 1)}
-		s.ids[id] = l
-	}
-	l.users++
-	s.mu.Unlock()
-	leave := func() {
-		s.mu.Lock()
-		if l.users--; l.users == 0 {
-			delete(s.ids, id)
+	for mine := make(chan struct{}); ; {
+		theirs, busy := s.busy.LoadOrStore(id, mine)
+		if !busy {
+			return func() { s.busy.Delete(id); close(mine) }, nil
 		}
-		s.mu.Unlock()
+		select {
+		case <-theirs.(chan struct{}):
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
 	}
-	select {
-	case l.ch <- struct{}{}:
-		return func() { <-l.ch; leave() }, nil
-	case <-ctx.Done():
-		leave()
-		return nil, ctx.Err()
-	}
-}
-
-// Close refuses new creates and waits for those in flight, so DestroyAll sees their sandboxes.
-// shortcut: no own timeout, relies on setupTimeout, add a ctx if a driver hangs.
-func (s *Server) Close() {
-	s.mu.Lock()
-	s.closing = true // creates.Add runs under mu, so Wait cannot race an Add
-	s.mu.Unlock()
-	s.creates.Wait()
 }
 
 // grpcErr picks the gRPC code: missing things are NotFound, the rest Internal.
@@ -133,7 +111,7 @@ func (s *Server) DestroyAll(ctx context.Context) error {
 		return err
 	}
 	for _, id := range ids {
-		if err := s.destroy(ctx, id, pb.EndReason_END_REASON_DESTROYED, nil); err != nil {
+		if err := s.destroy(ctx, id, pb.EndReason_END_REASON_DESTROYED); err != nil {
 			return err
 		}
 	}
@@ -174,32 +152,24 @@ func (s *Server) Create(ctx context.Context, req *pb.CreateRequest) (*pb.CreateR
 	defer unlock()
 	tight := freeMB() < uint64(l.MemoryMb)+reserveMB
 	s.mu.Lock()
-	closing := s.closing
-	_, exists := s.sessions[req.SessionId]
-	full := tight || len(s.sessions)+s.reserved >= s.maxSessions
-	if !closing && !exists && !full {
-		s.reserved++ // before the driver call, so a burst cannot overshoot maxSessions
-		s.creates.Add(1)
+	sess := s.sessions[req.SessionId]
+	full := sess == nil && (tight || len(s.sessions) >= s.maxSessions)
+	if sess == nil && !full {
+		s.sessions[req.SessionId] = nil // before the driver call, so a burst cannot overshoot maxSessions
 	}
 	s.mu.Unlock()
-	if closing {
-		return nil, status.Error(codes.Unavailable, "shutting down")
-	}
-	if exists {
+	if sess != nil {
 		return &pb.CreateResponse{}, nil
 	}
 	if full {
 		return nil, status.Error(codes.ResourceExhausted, "no room for another session")
 	}
-	var sess *session
 	defer func() {
 		s.mu.Lock()
-		s.reserved--
-		if sess != nil {
-			s.sessions[req.SessionId] = sess
+		defer s.mu.Unlock()
+		if s.sessions[req.SessionId] = sess; sess == nil {
+			delete(s.sessions, req.SessionId)
 		}
-		s.mu.Unlock()
-		s.creates.Done()
 	}()
 
 	select { // nothing exists yet, so a hang-up may cancel
@@ -232,13 +202,13 @@ func (s *Server) Create(ctx context.Context, req *pb.CreateRequest) (*pb.CreateR
 		return nil, grpcErr(err)
 	}
 
-	sess = &session{term: term, out: newRing(scrollback), done: make(chan struct{}), gone: make(chan struct{})}
+	sess = &session{term: term, out: newRing(scrollback), done: make(chan struct{})}
 	sess.size.Store(size)
 	go pump(sess)
 	sess.timer = time.AfterFunc(time.Until(spec.Deadline), func() {
 		ctx, cancel := context.WithTimeout(context.Background(), setupTimeout)
 		defer cancel()
-		if err := s.destroy(ctx, spec.ID, pb.EndReason_END_REASON_EXPIRED, sess); err != nil {
+		if err := s.destroy(ctx, spec.ID, pb.EndReason_END_REASON_EXPIRED); err != nil {
 			log.Printf("expire %s: %v", spec.ID, err)
 		}
 	})
@@ -260,9 +230,8 @@ func pump(sess *session) {
 	sess.finish(end) // no-op when destroy got there first
 }
 
-// destroy removes id's session and sandbox; non-nil want limits it to that session.
-// a deadline timer that fired during a destroy must spare a session re-created since.
-func (s *Server) destroy(ctx context.Context, id string, reason pb.EndReason, want *session) error {
+// destroy removes id's session and sandbox.
+func (s *Server) destroy(ctx context.Context, id string, reason pb.EndReason) error {
 	unlock, err := s.lock(ctx, id) // after a Create of the same id, so its sandbox goes too
 	if err != nil {
 		return err
@@ -270,17 +239,12 @@ func (s *Server) destroy(ctx context.Context, id string, reason pb.EndReason, wa
 	defer unlock()
 	s.mu.Lock()
 	sess := s.sessions[id]
-	if want != nil && sess != want {
-		s.mu.Unlock()
-		return nil
-	}
 	delete(s.sessions, id)
 	s.mu.Unlock()
 	if sess != nil {
 		sess.timer.Stop()
 		sess.finish(&pb.AttachEnd{Reason: reason}) // before the driver kills the shell, so the reason wins over EXIT
 		sess.term.Close()
-		close(sess.gone)
 	}
 	return s.d.Destroy(ctx, id) // also cleans leftovers of unknown ids
 }
@@ -289,7 +253,7 @@ func (s *Server) Destroy(ctx context.Context, req *pb.DestroyRequest) (*pb.Destr
 	if !validID.MatchString(req.SessionId) {
 		return nil, status.Error(codes.InvalidArgument, "bad session_id")
 	}
-	if err := s.destroy(ctx, req.SessionId, pb.EndReason_END_REASON_DESTROYED, nil); err != nil {
+	if err := s.destroy(ctx, req.SessionId, pb.EndReason_END_REASON_DESTROYED); err != nil {
 		return nil, grpcErr(err)
 	}
 	return &pb.DestroyResponse{}, nil
@@ -304,6 +268,9 @@ func (s *Server) List(ctx context.Context, _ *pb.ListRequest) (*pb.ListResponse,
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for id, sess := range s.sessions {
+		if sess == nil {
+			continue
+		}
 		select {
 		case <-sess.done:
 			ended[id] = sess.end.Reason
@@ -385,18 +352,15 @@ func (s *Server) Check(ctx context.Context, req *pb.CheckRequest) (*pb.CheckResp
 }
 
 func (s *Server) Stats(req *pb.StatsRequest, stream grpc.ServerStreamingServer[pb.StatsResponse]) error {
-	sess, err := s.get(req.SessionId)
-	if err != nil {
+	if _, err := s.get(req.SessionId); err != nil {
 		return err
 	}
 	t := time.NewTicker(statsInterval)
 	defer t.Stop()
 	for {
 		st, err := s.d.Stats(stream.Context(), req.SessionId)
-		select {
-		case <-sess.gone: // destroyed meanwhile, so a driver error is expected
-			return nil
-		default:
+		if _, gone := s.get(req.SessionId); gone != nil {
+			return nil // destroyed meanwhile, so a driver error is expected
 		}
 		if err != nil {
 			return grpcErr(err)
@@ -406,8 +370,6 @@ func (s *Server) Stats(req *pb.StatsRequest, stream grpc.ServerStreamingServer[p
 		}
 		select {
 		case <-t.C:
-		case <-sess.gone:
-			return nil
 		case <-stream.Context().Done():
 			return stream.Context().Err()
 		}

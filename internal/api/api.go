@@ -2,8 +2,11 @@
 package api
 
 import (
+	"cmp"
+	"mime"
 	"net/http"
 	"net/url"
+	"path/filepath"
 	"slices"
 
 	"github.com/gin-gonic/gin"
@@ -19,8 +22,10 @@ func Handler(hosts []string, pages map[string][]byte, register func(*gin.RouterG
 			c.AbortWithStatusJSON(http.StatusForbidden, gin.H{"error": "bad host"})
 		}
 	})
-	for path, html := range pages {
-		r.GET(path, func(c *gin.Context) { c.Data(http.StatusOK, "text/html; charset=utf-8", html) })
+	for path, file := range pages {
+		r.GET(path, func(c *gin.Context) {
+			c.Data(http.StatusOK, cmp.Or(mime.TypeByExtension(filepath.Ext(path)), "text/html; charset=utf-8"), file)
+		})
 	}
 	register(r.Group("/api/v1"))
 	return r
