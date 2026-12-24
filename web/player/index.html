@@ -2,78 +2,195 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Shellcamp</title>
-<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css">
-<script src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js"></script>
+<link rel="stylesheet" crossorigin="anonymous" integrity="sha384-8Xk9wy/gzEDUKrXtrmCFa2bBuK3BpjpDuL/p0SeKQX19Khl/M+lHOgD/CyYf7efP" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css">
+<script crossorigin="anonymous" integrity="sha384-M169f14mRZOXm3hD/v2Ti0ThIT/RnAQagXA9nlE15yHAtrW19gdePJh/HaTzUOe/" src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js"></script>
+<script crossorigin="anonymous" integrity="sha384-iF+jqbuti4XlB64clWgFWYEscb+UnSRv3VgVikGYZu+otNFnSHr7y7NcKfBnGizn" src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js"></script>
 <style>
-  html, body { height: 100%; margin: 0; background: #000; color: #ddd; font: 14px sans-serif; }
-  body { display: flex; flex-direction: column; }
-  header { padding: 8px; display: flex; gap: 12px; align-items: center; }
-  #term { flex: 1; min-height: 0; }
-  #stats { margin-left: auto; color: #888; font-variant-numeric: tabular-nums; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; margin: 0; background: #000; color: #ddd; font: 15px/1.5 system-ui, sans-serif; }
+  body { display: grid; grid: auto 1fr / 22rem 1fr; }
+  header { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; padding: 8px 14px; border-bottom: 1px solid #333; }
+  h1 { font-size: 1rem; margin: 0; }
+  #stats, #left { color: #aaa; font-variant-numeric: tabular-nums; }
+  #stats { margin-left: auto; }
+  #left.soon { color: #fb6; }
+  #steps { margin: 0; padding: 0; overflow: auto; list-style: none; border-right: 1px solid #333; }
+  #steps li { padding: 12px 14px; border-bottom: 1px solid #222; }
+  #steps h2 { font-size: .95rem; margin: 0; }
+  #steps .done h2::after { content: " ✓ done"; color: #7d7; }
+  #steps p { margin: 6px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+  #steps .bad { color: #f99; }
+  #steps .ok { color: #7d7; }
+  summary { cursor: pointer; color: #aaa; }
+  #term { min-width: 0; min-height: 0; padding: 6px; overflow: hidden; }
+  button { font: inherit; color: #eee; background: #2a2a2a; border: 1px solid #555; border-radius: 4px; padding: 2px 12px; cursor: pointer; }
+  button:disabled { opacity: .5; cursor: default; }
+  a { color: #8bf; }
+  @media (max-width: 800px) { body { grid: auto 35% 1fr / 1fr; } #steps { border: 0; border-bottom: 1px solid #333; } }
 </style>
 </head>
 <body>
-<header><button id="start">Start</button><span id="status" role="status"></span><span id="stats"></span></header>
+<header>
+  <h1 id="title">Shellcamp</h1>
+  <span id="status" role="status"></span>
+  <a id="go" hidden></a>
+  <span id="stats"></span>
+  <span id="left"></span>
+  <button id="extend" hidden>+15 min</button>
+  <button id="stop" hidden>End session</button>
+</header>
+<ol id="steps"></ol>
 <div id="term"></div>
 <script>
+// /play?lab=<id> starts a session of a lab, or returns to the live one;
+// /play?session=<id> opens one, read-only for a teacher; /play alone finds the live one.
+const $ = id => document.getElementById(id);
 const term = new Terminal();
 const fit = new FitAddon.FitAddon();
 term.loadAddon(fit);
-term.open(document.getElementById('term'));
+term.open($('term'));
 fit.fit();
-addEventListener('resize', () => fit.fit());
+new ResizeObserver(() => fit.fit()).observe($('term'));
 
-const startBtn = document.getElementById('start');
-const say = s => document.getElementById('status').textContent = s;
+const say = s => $('status').textContent = s;
 const enc = new TextEncoder();
-const showStats = s => document.getElementById('stats').textContent = s;
-let sid, ws, ended, retry, prev;
+let sess, ws, ended, retry = 0, prev;
 const send = m => ws?.readyState === WebSocket.OPEN && ws.send(m);
 term.onData(d => send(enc.encode(d)));
 term.onResize(({cols, rows}) => send(JSON.stringify({type: 'resize', cols, rows})));
 
-startBtn.onclick = async () => {
-  startBtn.disabled = true;
-  say('starting...');
-  try {
-    const r = await fetch('/api/v1/labs/demo/sessions', {method: 'POST'});
-    if (!r.ok) throw new Error((await r.json()).error);
-    sid = (await r.json()).id;
-  } catch (e) {
-    return finish('start failed: ' + e.message);
+// shortcut: no token, api runs with -dev-user; add the Authorization header here once auth lands.
+async function call(method, path) {
+  const r = await fetch('/api/v1' + path, {method});
+  const body = r.status === 204 ? null : await r.json();
+  if (!r.ok) throw Object.assign(new Error(body.error), {status: r.status, body});
+  return body;
+}
+
+function link(text, href) {
+  $('go').textContent = text;
+  $('go').href = href;
+  $('go').hidden = false;
+}
+
+async function main() {
+  const q = new URLSearchParams(location.search);
+  let id = q.get('session');
+  if (q.has('lab')) {
+    say('starting...');
+    id = (await call('POST', `/labs/${encodeURIComponent(q.get('lab'))}/sessions`)).id;
+  } else if (!id) {
+    const last = (await call('GET', '/me/sessions?limit=1')).sessions[0];
+    if (!live(last)) return say('No session is running. Open a lab to start one.');
+    id = last.id;
   }
-  ended = false;
-  retry = 0;
-  connect();
+  history.replaceState(null, '', '?session=' + encodeURIComponent(id)); // a reload must not start another one
+  await load(id);
+  live(sess) ? connect() : finish('This session has ended.');
+}
+
+const live = s => s && ['starting', 'running'].includes(s.state);
+
+async function load(id) {
+  sess = await call('GET', '/sessions/' + encodeURIComponent(id));
+  $('title').textContent = document.title = sess.lab_title;
+  $('steps').replaceChildren(...sess.steps.map(card));
+  tick();
+}
+
+// everything from the lab goes in as text, never as HTML.
+// shortcut: markdown shows as written, render it with the lab page's sanitizer once that exists.
+function el(tag, text, cls = '') {
+  return Object.assign(document.createElement(tag), {textContent: text, className: cls});
+}
+
+function card(step) {
+  const li = el('li', '', step.completed ? 'done' : '');
+  li.id = 'step-' + step.id;
+  li.append(el('h2', step.title), el('p', step.instructions));
+  if (step.hint) {
+    const d = el('details', '');
+    d.append(el('summary', 'Hint'), el('p', step.hint));
+    li.append(d);
+  }
+  const btn = el('button', 'Verify', 'verify');
+  const out = el('div', '');
+  out.setAttribute('role', 'status');
+  btn.hidden = true; // until the ticket says the session is ours
+  btn.onclick = async () => {
+    btn.disabled = true;
+    out.replaceChildren(el('p', 'checking...'));
+    try {
+      const v = await call('POST', `/sessions/${sess.id}/steps/${step.id}/verify`);
+      const failed = v.results.filter(r => !r.passed);
+      out.replaceChildren(...(v.passed ? [el('p', 'Passed.', 'ok')] : failed.map(r => el('p', r.message || 'Not yet.', 'bad'))));
+    } catch (e) {
+      out.replaceChildren(el('p', e.message, 'bad'));
+    }
+    btn.disabled = false;
+  };
+  li.append(btn, out);
+  return li;
+}
+
+function controls(on) {
+  for (const b of document.querySelectorAll('.verify, #stop')) b.hidden = !on;
+  $('extend').hidden = !on || new Date(sess.expires_at) - new Date(sess.started_at) > 89 * 60e3; // 60 + 2 * 15 is the most
+}
+
+function tick() {
+  const s = Math.max(0, Math.floor((new Date(sess.expires_at) - Date.now()) / 1000));
+  $('left').textContent = ended || !live(sess) ? '' : `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')} left`;
+  $('left').className = s < 300 ? 'soon' : '';
+}
+setInterval(() => sess && tick(), 1000);
+
+$('extend').onclick = () => call('POST', `/sessions/${sess.id}/extend`).catch(e => say(e.message)); // the new time comes as an event
+$('stop').onclick = () => confirm('End this session? Its files are lost.') && call('DELETE', '/sessions/' + sess.id).catch(e => say(e.message));
+
+const reasons = {
+  oom: 'The session ran out of memory.',
+  stopped: 'The session was ended.',
+  admin: 'An admin ended the session.',
+  expired: 'The time is up.',
+  idle: 'The session ended after 15 minutes without typing.',
+  lost: 'The sandbox was lost.',
 };
 
 function finish(msg) {
   ended = true;
   say(msg);
-  showStats('');
-  startBtn.disabled = false;
-  term.blur();
+  $('stats').textContent = '';
+  controls(false);
+  tick();
+  link('Start again', '/play?lab=' + sess.lab_id);
+  term.options.disableStdin = true;
 }
 
 // every attempt needs a fresh ticket; the daemon replays the scrollback on attach
 async function connect() {
-  let ticket;
+  let t;
   try {
-    const r = await fetch(`/api/v1/sessions/${sid}/ticket`, {method: 'POST'});
-    if (r.status === 404) return finish('session is gone');
-    if (!r.ok) throw new Error(r.status);
-    ticket = (await r.json()).ticket;
-  } catch {
-    return reconnect();
+    t = await call('POST', `/sessions/${sess.id}/ticket`);
+  } catch (e) {
+    if (e.status !== 409 && e.status !== 404) return reconnect();
+    try { await load(sess.id); } catch { return finish('This session is gone.'); }
+    return live(sess) ? reconnect() : finish('This session has ended.');
   }
+  const own = t.mode === 'rw';
   const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  ws = new WebSocket(`${proto}://${location.host}/api/v1/sessions/${sid}/terminal?ticket=${ticket}&cols=${term.cols}&rows=${term.rows}`);
+  ws = new WebSocket(`${proto}://${location.host}/api/v1/sessions/${sess.id}/terminal?ticket=${t.ticket}&cols=${term.cols}&rows=${term.rows}`);
   ws.binaryType = 'arraybuffer';
   // reset on the first message, not on open: with the daemon down api accepts the socket and closes it at once
   let fresh = true;
-  ws.onopen = () => { term.focus(); say('connected'); };
+  ws.onopen = () => {
+    controls(own);
+    term.options.disableStdin = !own;
+    if (own) term.focus();
+    say(own ? 'connected' : `watching ${sess.username}, read-only`);
+  };
   ws.onmessage = e => {
     if (fresh) { fresh = false; retry = 0; prev = null; term.reset(); }
     if (typeof e.data !== 'string') return term.write(new Uint8Array(e.data));
@@ -83,18 +200,33 @@ async function connect() {
       // CPU% from the usage delta over wall time: usec / (ms * 1000) * 100
       const cpu = prev ? `${((m.cpu_usec - prev.cpu) / ((now - prev.t) * 10)).toFixed(0)}%` : '...';
       prev = {cpu: m.cpu_usec, t: now};
-      return showStats(`CPU ${cpu} · mem ${(m.memory_bytes / 2 ** 20).toFixed(1)} MB · pids ${m.pids}`);
+      $('stats').textContent = `CPU ${cpu} · mem ${(m.memory_bytes / 2 ** 20).toFixed(1)} MB · pids ${m.pids}`;
+    } else if (m.type === 'step') {
+      if (m.passed) $('step-' + m.step_id)?.classList.add('done');
+      if (m.lab_completed) say('Lab completed!');
+    } else if (m.type === 'extended') {
+      sess.expires_at = m.expires_at;
+      controls(own);
+      tick();
+    } else if (m.type === 'expiring') {
+      say('The session ends in 5 minutes.');
+    } else if (m.type === 'end') {
+      finish(reasons[m.reason] ?? `The shell exited with code ${m.exit_code}.`);
     }
-    if (m.type === 'end') finish(m.reason === 'exit' ? `shell exited with code ${m.exit_code}` : `session ended: ${m.reason}`);
   };
   ws.onclose = () => { if (!ended) reconnect(); };
 }
 
 function reconnect() {
   const ms = Math.min(500 * 2 ** retry++, 15000);
-  say(`connection lost, retrying in ${ms / 1000}s`);
+  say(`not connected, retrying in ${ms / 1000}s`);
   setTimeout(connect, ms);
 }
+
+main().catch(e => {
+  say(e.message);
+  if (e.body?.session_id) link('Go to it', '/play?session=' + e.body.session_id);
+});
 </script>
 </body>
 </html>
