@@ -6,6 +6,7 @@
 <title>Live sessions - Shellcamp</title>
 <link rel="stylesheet" crossorigin="anonymous" integrity="sha384-8Xk9wy/gzEDUKrXtrmCFa2bBuK3BpjpDuL/p0SeKQX19Khl/M+lHOgD/CyYf7efP" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css">
 <script crossorigin="anonymous" integrity="sha384-M169f14mRZOXm3hD/v2Ti0ThIT/RnAQagXA9nlE15yHAtrW19gdePJh/HaTzUOe/" src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js"></script>
+<script src="/common.js"></script>
 <style>
   body { margin: 0; padding: 14px; background: #000; color: #ddd; font: 15px/1.5 system-ui, sans-serif; }
   h1 { font-size: 1.1rem; margin: 0 0 8px; }
@@ -31,14 +32,6 @@
 const status = document.getElementById('status');
 const cards = new Map(); // session id -> card
 const seen = new IntersectionObserver(es => es.forEach(e => cards.get(e.target.id)?.show(e.isIntersecting)));
-
-// shortcut: no token, as in the player; add the Authorization header here once auth lands.
-async function call(method, path) {
-  const r = await fetch('/api/v1' + path, {method});
-  const body = r.status === 204 ? null : await r.json();
-  if (!r.ok) throw new Error(body.error);
-  return body;
-}
 
 const el = (tag, props = {}, ...kids) => {
   const e = Object.assign(document.createElement(tag), props);
@@ -70,12 +63,10 @@ function card(s, admin) {
     if (ws || !visible) return;
     ws = {close() {}}; // while the ticket is on its way
     try {
-      const {ticket} = await call('POST', `/sessions/${s.id}/ticket`);
-      ws = new WebSocket(`${location.protocol.replace('http', 'ws')}//${location.host}/api/v1/sessions/${s.id}/terminal?ticket=${ticket}`);
+      ({ws} = await attach(s.id));
     } catch {
       return ws = null; // still starting, or just over
     }
-    ws.binaryType = 'arraybuffer';
     ws.onopen = () => term.reset();
     ws.onclose = () => ws = null;
     ws.onmessage = e => {
@@ -88,13 +79,15 @@ function card(s, admin) {
     };
     if (!visible) ws.close();
   }
+  document.querySelector('main').append(root);
+  term.open(box);
+  seen.observe(root);
+  new ResizeObserver(fit).observe(box);
   return {
-    root,
     update({lab_title, state, expires_at}) {
       info.textContent = info.title = `${lab_title}, ${state === 'running' ? 'until ' + new Date(expires_at).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}) : state}`;
       connect();
     },
-    open() { term.open(box); seen.observe(root); new ResizeObserver(fit).observe(box); },
     show(on) { visible = on; on ? connect() : ws?.close(); },
     remove() { visible = false; ws?.close(); seen.unobserve(root); term.dispose(); root.remove(); },
   };
@@ -105,12 +98,7 @@ async function load() {
     const {sessions, admin} = await call('GET', '/sessions');
     for (const [id, c] of cards) if (!sessions.some(s => s.id === id)) { c.remove(); cards.delete(id); }
     for (const s of sessions) {
-      if (!cards.has(s.id)) {
-        const c = card(s, admin);
-        cards.set(s.id, c);
-        document.querySelector('main').append(c.root);
-        c.open();
-      }
+      if (!cards.has(s.id)) cards.set(s.id, card(s, admin));
       cards.get(s.id).update(s);
     }
     status.textContent = sessions.length ? '' : 'No session is running.';

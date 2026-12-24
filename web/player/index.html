@@ -7,6 +7,7 @@
 <link rel="stylesheet" crossorigin="anonymous" integrity="sha384-8Xk9wy/gzEDUKrXtrmCFa2bBuK3BpjpDuL/p0SeKQX19Khl/M+lHOgD/CyYf7efP" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css">
 <script crossorigin="anonymous" integrity="sha384-M169f14mRZOXm3hD/v2Ti0ThIT/RnAQagXA9nlE15yHAtrW19gdePJh/HaTzUOe/" src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js"></script>
 <script crossorigin="anonymous" integrity="sha384-iF+jqbuti4XlB64clWgFWYEscb+UnSRv3VgVikGYZu+otNFnSHr7y7NcKfBnGizn" src="https://cdn.jsdelivr.net/npm/@xterm/addon-fit@0.10.0/lib/addon-fit.js"></script>
+<script src="/common.js"></script>
 <style>
   [hidden] { display: none !important; }
   html, body { height: 100%; margin: 0; background: #000; color: #ddd; font: 15px/1.5 system-ui, sans-serif; }
@@ -67,14 +68,6 @@ let sess, ws, ended, retry = 0, prev;
 const send = m => ws?.readyState === WebSocket.OPEN && ws.send(m);
 term.onData(d => send(enc.encode(d)));
 term.onResize(({cols, rows}) => send(JSON.stringify({type: 'resize', cols, rows})));
-
-// shortcut: no token, api runs with -dev-user; add the Authorization header here once auth lands.
-async function call(method, path) {
-  const r = await fetch('/api/v1' + path, {method});
-  const body = r.status === 204 ? null : await r.json();
-  if (!r.ok) throw Object.assign(new Error(body.error), {status: r.status, body});
-  return body;
-}
 
 function link(text, href) {
   $('go').textContent = text;
@@ -176,20 +169,16 @@ function finish(msg) {
   term.options.disableStdin = true;
 }
 
-// every attempt needs a fresh ticket; the daemon replays the scrollback on attach
+// the daemon replays the scrollback on attach
 async function connect() {
-  let t;
+  let own;
   try {
-    t = await call('POST', `/sessions/${sess.id}/ticket`);
+    ({ws, own} = await attach(sess.id, `&cols=${term.cols}&rows=${term.rows}`));
   } catch (e) {
     if (e.status !== 409 && e.status !== 404) return reconnect();
     try { await load(sess.id); } catch { return finish('This session is gone.'); }
     return live(sess) ? reconnect() : finish('This session has ended.');
   }
-  const own = t.mode === 'rw';
-  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
-  ws = new WebSocket(`${proto}://${location.host}/api/v1/sessions/${sess.id}/terminal?ticket=${t.ticket}&cols=${term.cols}&rows=${term.rows}`);
-  ws.binaryType = 'arraybuffer';
   // reset on the first message, not on open: with the daemon down api accepts the socket and closes it at once
   let fresh = true;
   ws.onopen = () => {
