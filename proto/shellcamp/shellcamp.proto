@@ -46,11 +46,13 @@ message Limits {
 
 message CreateRequest {
   string session_id = 1;
-  string image = 2; // digest-pinned image
+  string image = 2; // name:version, "latest" without a version
   Limits limits = 3;
   Profile profile = 4;
   // Absolute deadline, enforced by the daemon as a safety net when api is down.
   google.protobuf.Timestamp deadline = 5;
+  // Images below `image`, nearest first. Docker ignores them: its images carry their base.
+  repeated string base_images = 6;
 }
 
 message CreateResponse {}

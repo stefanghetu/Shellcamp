@@ -63,10 +63,11 @@ func (d *Driver) Create(ctx context.Context, s sandbox.Spec) error {
 	_, err := d.c.ContainerCreate(ctx, client.ContainerCreateOptions{
 		Name: name(s.ID),
 		Config: &container.Config{
-			Image:    s.Image,
-			Hostname: "shellcamp",
-			Cmd:      []string{"sleep", "infinity"}, // shells come through exec
-			Labels:   map[string]string{label: s.ID},
+			Image:      s.Image,
+			WorkingDir: "/root", // where a login would start; exec starts here too
+			Hostname:   "shellcamp",
+			Cmd:        []string{"sleep", "infinity"}, // shells come through exec
+			Labels:     map[string]string{label: s.ID},
 		},
 		HostConfig: hc,
 	})
