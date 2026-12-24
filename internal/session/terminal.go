@@ -125,7 +125,12 @@ func (h *Handler) terminal(c *gin.Context) {
 			h.s.destroy(ctx, id) // after the close: it can wait on the create lock
 			return
 		}
-		if err := ws.Write(ctx, websocket.MessageBinary, m.GetData()); err != nil {
+		if r := m.GetResize(); r != nil {
+			err = wsjson.Write(ctx, ws, gin.H{"type": "size", "cols": r.Cols, "rows": r.Rows})
+		} else {
+			err = ws.Write(ctx, websocket.MessageBinary, m.GetData())
+		}
+		if err != nil {
 			return
 		}
 	}

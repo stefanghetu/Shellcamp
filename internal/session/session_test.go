@@ -484,6 +484,7 @@ func TestTerminal(t *testing.T) {
 	}
 	ws.Write(ctx, websocket.MessageText, []byte(`{"type":"resize","cols":4,"rows":2}`))
 	w.see(ws, "4x2")
+	w.see(ws, `{"cols":4,"rows":2,"type":"size"}`)
 	if active() {
 		t.Fatal("a resize counts as activity")
 	}
@@ -529,7 +530,8 @@ func TestWatch(t *testing.T) {
 	longer := event("extended")
 	both[0].Write(t.Context(), websocket.MessageBinary, []byte("ls"))
 	for _, ws := range both {
-		w.see(ws, "100x30ls") // and nothing of the teacher's in between
+		w.see(ws, `{"cols":100,"rows":30,"type":"size"}`) // the student's
+		w.see(ws, "100x30ls")                             // and nothing of the teacher's in between
 		w.see(ws, longer)
 		w.see(ws, `{"lab_completed":true,"passed":true,"step_id":5,"type":"step"}`)
 	}
