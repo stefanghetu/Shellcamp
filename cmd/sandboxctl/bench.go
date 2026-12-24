@@ -17,7 +17,7 @@ import (
 	pb "github.com/ursus161/shellcamp/proto/shellcamp"
 )
 
-// bench measures start, check and teardown latency through the public API, so it works with any driver.
+// bench measures latency through the public API, so it works with any driver.
 func bench(ctx context.Context, c pb.SandboxServiceClient, n, cycles int) error {
 	prefix := fmt.Sprintf("bench-%d-", os.Getpid())
 	var mu sync.Mutex
@@ -51,7 +51,7 @@ func bench(ctx context.Context, c pb.SandboxServiceClient, n, cycles int) error 
 	if len(live) > 0 {
 		req := &pb.CheckRequest{Checks: []*pb.Check{{Kind: &pb.Check_FileExists{FileExists: &pb.FileExists{Path: "/etc/passwd"}}}}}
 		timed("check file_exists", 200, func(i int) error {
-			req.SessionId = live[i%len(live)] // all sessions stay up, as on a busy host
+			req.SessionId = live[i%len(live)] // sessions stay up, as on a busy host
 			res, err := c.Check(ctx, req)
 			if err == nil && !res.Results[0].Passed {
 				err = errors.New("check failed")
@@ -87,8 +87,8 @@ func bench(ctx context.Context, c pb.SandboxServiceClient, n, cycles int) error 
 	return nil
 }
 
-// start creates a session and returns how long Create took and how long until
-// the first output byte (the prompt), both measured from the Create call.
+// start creates a session; returns Create and first-byte latency,
+// both from the Create call.
 func start(ctx context.Context, c pb.SandboxServiceClient, id string) (created, prompt time.Duration, err error) {
 	t := time.Now()
 	_, err = c.Create(ctx, &pb.CreateRequest{
@@ -125,7 +125,7 @@ func start(ctx context.Context, c pb.SandboxServiceClient, id string) (created, 
 	}
 }
 
-// timed runs f k times, one after another, and prints the latency row of the runs that succeeded.
+// timed runs f k times and prints the latency row of successful runs.
 func timed(name string, k int, f func(i int) error) {
 	var d []time.Duration
 	failed := 0
