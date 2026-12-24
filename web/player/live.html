@@ -4,28 +4,33 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Live sessions - Shellcamp</title>
+<link rel="stylesheet" crossorigin="anonymous" integrity="sha384-8Xk9wy/gzEDUKrXtrmCFa2bBuK3BpjpDuL/p0SeKQX19Khl/M+lHOgD/CyYf7efP" href="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/css/xterm.css">
+<script crossorigin="anonymous" integrity="sha384-M169f14mRZOXm3hD/v2Ti0ThIT/RnAQagXA9nlE15yHAtrW19gdePJh/HaTzUOe/" src="https://cdn.jsdelivr.net/npm/@xterm/xterm@5.5.0/lib/xterm.js"></script>
 <style>
   body { margin: 0; padding: 14px; background: #000; color: #ddd; font: 15px/1.5 system-ui, sans-serif; }
   h1 { font-size: 1.1rem; margin: 0 0 8px; }
-  main { overflow-x: auto; }
-  table { border-collapse: collapse; }
-  th, td { text-align: left; padding: 6px 18px 6px 0; border-bottom: 1px solid #333; white-space: nowrap; }
-  th { color: #aaa; font-weight: normal; }
-  button { font: inherit; color: #eee; background: #2a2a2a; border: 1px solid #555; border-radius: 4px; padding: 2px 12px; cursor: pointer; }
+  main { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(26rem, 100%), 1fr)); gap: 12px; }
+  article { min-width: 0; border: 1px solid #333; border-radius: 6px; overflow: hidden; }
+  article.done { border-color: #7d7; }
+  header { display: flex; gap: 10px; align-items: center; padding: 6px 10px; border-bottom: 1px solid #333; }
+  header b, header span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  header span { flex: 1; color: #aaa; }
+  .term { aspect-ratio: 3 / 2; box-sizing: border-box; padding: 6px; overflow: hidden; }
+  .xterm { transform-origin: 0 0; }
+  button { font: inherit; color: #eee; background: #2a2a2a; border: 1px solid #555; border-radius: 4px; padding: 0 10px; cursor: pointer; }
   a { color: #8bf; }
 </style>
 </head>
 <body>
 <h1>Live sessions</h1>
 <p id="status" role="status"></p>
-<main><table hidden>
-  <thead><tr><th>User</th><th>Lab</th><th>State</th><th>Started</th><th>Ends</th><th></th><th></th></tr></thead>
-  <tbody></tbody>
-</table></main>
+<main></main>
 <script>
-// Every live session for an admin, who can stop them; those of their classes for a teacher.
-const $ = s => document.querySelector(s);
-const time = t => t ? new Date(t).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}) : '';
+// The terminal of every live session, read-only: all of them for an admin, who can stop them;
+// those of their classes for a teacher.
+const status = document.getElementById('status');
+const cards = new Map(); // session id -> card
+const seen = new IntersectionObserver(es => es.forEach(e => cards.get(e.target.id)?.show(e.isIntersecting)));
 
 // shortcut: no token, as in the player; add the Authorization header here once auth lands.
 async function call(method, path) {
@@ -35,33 +40,82 @@ async function call(method, path) {
   return body;
 }
 
-function row(s, admin) {
-  const tr = document.createElement('tr');
-  for (const v of [s.username, s.lab_title, s.state, time(s.started_at), time(s.expires_at)]) tr.insertCell().textContent = v;
-  const watch = Object.assign(document.createElement('a'), {textContent: 'Watch', href: '/play?session=' + s.id});
-  tr.insertCell().append(watch);
-  const last = tr.insertCell();
-  if (admin) {
-    const stop = Object.assign(document.createElement('button'), {textContent: 'Stop'});
-    stop.onclick = async () => {
-      if (!confirm(`Stop the session of ${s.username}? Their files are lost.`)) return;
-      stop.disabled = true;
-      await call('DELETE', '/sessions/' + s.id).catch(e => alert(e.message));
-      load();
+const el = (tag, props = {}, ...kids) => {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...kids);
+  return e;
+};
+
+function card(s, admin) {
+  const info = el('span');
+  const head = el('header', undefined, el('b', {textContent: s.username}), info,
+    el('a', {textContent: 'Open', href: '/play?session=' + s.id}));
+  if (admin) head.append(el('button', {textContent: 'Stop', onclick: async e => {
+    if (!confirm(`Stop the session of ${s.username}? Their files are lost.`)) return;
+    e.target.disabled = true;
+    await call('DELETE', '/sessions/' + s.id).catch(e => alert(e.message));
+    load();
+  }}));
+  const box = el('div', {className: 'term'});
+  const root = el('article', {id: s.id}, head, box);
+  const term = new Terminal({disableStdin: true});
+  const fit = () => { // scaled, not in a smaller font: rows cut letters below 8px
+    const at = term.element.querySelector('.xterm-screen');
+    term.element.style.transform = `scale(${Math.min((box.clientWidth - 12) / at.offsetWidth, (box.clientHeight - 12) / at.offsetHeight)})`;
+  };
+  let ws, visible;
+
+  // only cards on the screen hold a connection; load() brings a lost one back
+  async function connect() {
+    if (ws || !visible) return;
+    ws = {close() {}}; // while the ticket is on its way
+    try {
+      const {ticket} = await call('POST', `/sessions/${s.id}/ticket`);
+      ws = new WebSocket(`${location.protocol.replace('http', 'ws')}//${location.host}/api/v1/sessions/${s.id}/terminal?ticket=${ticket}`);
+    } catch {
+      return ws = null; // still starting, or just over
+    }
+    ws.binaryType = 'arraybuffer';
+    ws.onopen = () => term.reset();
+    ws.onclose = () => ws = null;
+    ws.onmessage = e => {
+      if (typeof e.data !== 'string') return term.write(new Uint8Array(e.data));
+      const m = JSON.parse(e.data);
+      if (m.type === 'size') {
+        term.resize(m.cols, m.rows);
+        fit();
+      } else if (m.lab_completed) root.className = 'done';
     };
-    last.append(stop);
+    if (!visible) ws.close();
   }
-  return tr;
+  return {
+    root,
+    update({lab_title, state, expires_at}) {
+      info.textContent = info.title = `${lab_title}, ${state === 'running' ? 'until ' + new Date(expires_at).toLocaleTimeString([], {hour: '2-digit', minute: '2-digit'}) : state}`;
+      connect();
+    },
+    open() { term.open(box); seen.observe(root); new ResizeObserver(fit).observe(box); },
+    show(on) { visible = on; on ? connect() : ws?.close(); },
+    remove() { visible = false; ws?.close(); seen.unobserve(root); term.dispose(); root.remove(); },
+  };
 }
 
 async function load() {
   try {
     const {sessions, admin} = await call('GET', '/sessions');
-    $('tbody').replaceChildren(...sessions.map(s => row(s, admin)));
-    $('table').hidden = !sessions.length;
-    $('#status').textContent = sessions.length ? '' : 'No session is running.';
+    for (const [id, c] of cards) if (!sessions.some(s => s.id === id)) { c.remove(); cards.delete(id); }
+    for (const s of sessions) {
+      if (!cards.has(s.id)) {
+        const c = card(s, admin);
+        cards.set(s.id, c);
+        document.querySelector('main').append(c.root);
+        c.open();
+      }
+      cards.get(s.id).update(s);
+    }
+    status.textContent = sessions.length ? '' : 'No session is running.';
   } catch (e) {
-    $('#status').textContent = e.message;
+    status.textContent = e.message;
   }
 }
 load();

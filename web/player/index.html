@@ -51,8 +51,15 @@ const term = new Terminal();
 const fit = new FitAddon.FitAddon();
 term.loadAddon(fit);
 term.open($('term'));
-fit.fit();
-new ResizeObserver(() => fit.fit()).observe($('term'));
+let watched; // the owner's terminal size, when we only watch
+function resize() {
+  if (!watched) return fit.fit();
+  term.resize(watched.cols, watched.rows); // as programs drew it, in a font that fits
+  const box = $('term'), at = term.element.querySelector('.xterm-screen'), px = term.options.fontSize;
+  term.options.fontSize = Math.max(4, Math.min(15, Math.floor(px * Math.min((box.clientWidth - 28) / at.offsetWidth, (box.clientHeight - 12) / at.offsetHeight))));
+}
+resize();
+new ResizeObserver(resize).observe($('term'));
 
 const say = s => $('status').textContent = s;
 const enc = new TextEncoder();
@@ -201,6 +208,8 @@ async function connect() {
       const cpu = prev ? `${((m.cpu_usec - prev.cpu) / ((now - prev.t) * 10)).toFixed(0)}%` : '...';
       prev = {cpu: m.cpu_usec, t: now};
       $('stats').textContent = `CPU ${cpu} · mem ${(m.memory_bytes / 2 ** 20).toFixed(1)} MB · pids ${m.pids}`;
+    } else if (m.type === 'size') {
+      if (!own) { watched = m; resize(); }
     } else if (m.type === 'step') {
       if (m.passed) $('step-' + m.step_id)?.classList.add('done');
       if (m.lab_completed) say('Lab completed!');

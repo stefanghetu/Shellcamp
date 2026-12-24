@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc"
@@ -34,6 +35,7 @@ var validID = regexp.MustCompile(`^[a-z0-9-]{1,64}$`) // also names the containe
 type session struct {
 	term  sandbox.Terminal
 	out   *ring
+	size  atomic.Pointer[pb.Resize]
 	timer *time.Timer
 
 	once sync.Once
@@ -44,6 +46,12 @@ type session struct {
 
 func (s *session) finish(end *pb.AttachEnd) {
 	s.once.Do(func() { s.end = end; close(s.done) })
+}
+
+func (s *session) resize(cols, rows uint32) {
+	s.term.Resize(cols, rows)
+	s.size.Store(&pb.Resize{Cols: cols, Rows: rows})
+	s.out.Write(nil) // wakes the watchers
 }
 
 type Server struct {
@@ -217,13 +225,15 @@ func (s *Server) Create(ctx context.Context, req *pb.CreateRequest) (*pb.CreateR
 	if err := s.d.Create(ctx, spec); err != nil {
 		return nil, grpcErr(err)
 	}
-	term, err := s.d.Spawn(ctx, spec.ID, 80, 24)
+	size := &pb.Resize{Cols: 80, Rows: 24}
+	term, err := s.d.Spawn(ctx, spec.ID, size.Cols, size.Rows)
 	if err != nil {
 		s.d.Destroy(ctx, spec.ID)
 		return nil, grpcErr(err)
 	}
 
 	sess = &session{term: term, out: newRing(scrollback), done: make(chan struct{}), gone: make(chan struct{})}
+	sess.size.Store(size)
 	go pump(sess)
 	sess.timer = time.AfterFunc(time.Until(spec.Deadline), func() {
 		ctx, cancel := context.WithTimeout(context.Background(), setupTimeout)
@@ -318,7 +328,7 @@ func (s *Server) Attach(stream grpc.BidiStreamingServer[pb.AttachRequest, pb.Att
 	}
 	rw := start.Mode == pb.AttachMode_ATTACH_MODE_RW // RO clients only watch
 	if rw && start.Cols > 0 && start.Rows > 0 {
-		sess.term.Resize(start.Cols, start.Rows)
+		sess.resize(start.Cols, start.Rows)
 	}
 	go func() {
 		for rw {
@@ -329,14 +339,21 @@ func (s *Server) Attach(stream grpc.BidiStreamingServer[pb.AttachRequest, pb.Att
 			if d := req.GetData(); d != nil {
 				sess.term.Write(d)
 			} else if r := req.GetResize(); r != nil {
-				sess.term.Resize(r.Cols, r.Rows)
+				sess.resize(r.Cols, r.Rows)
 			}
 		}
 	}()
 
+	var sent *pb.Resize
 	for off := int64(0); ; {
 		data, next, wait := sess.out.read(off)
 		off = next
+		if size := sess.size.Load(); size != sent { // after the read, so wait sees any later resize
+			if err := stream.Send(&pb.AttachResponse{Msg: &pb.AttachResponse_Resize{Resize: size}}); err != nil {
+				return err
+			}
+			sent = size
+		}
 		if len(data) > 0 {
 			if err := stream.Send(&pb.AttachResponse{Msg: &pb.AttachResponse_Data{Data: data}}); err != nil {
 				return err

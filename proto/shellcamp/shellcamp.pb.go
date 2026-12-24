@@ -641,6 +641,7 @@ type AttachResponse struct {
 	//
 	//	*AttachResponse_Data
 	//	*AttachResponse_End
+	//	*AttachResponse_Resize
 	Msg           isAttachResponse_Msg `protobuf_oneof:"msg"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -701,6 +702,15 @@ func (x *AttachResponse) GetEnd() *AttachEnd {
 	return nil
 }
 
+func (x *AttachResponse) GetResize() *Resize {
+	if x != nil {
+		if x, ok := x.Msg.(*AttachResponse_Resize); ok {
+			return x.Resize
+		}
+	}
+	return nil
+}
+
 type isAttachResponse_Msg interface {
 	isAttachResponse_Msg()
 }
@@ -713,9 +723,15 @@ type AttachResponse_End struct {
 	End *AttachEnd `protobuf:"bytes,2,opt,name=end,proto3,oneof"`
 }
 
+type AttachResponse_Resize struct {
+	Resize *Resize `protobuf:"bytes,3,opt,name=resize,proto3,oneof"` // the terminal's size, first and when it changes, for those who watch
+}
+
 func (*AttachResponse_Data) isAttachResponse_Msg() {}
 
 func (*AttachResponse_End) isAttachResponse_Msg() {}
+
+func (*AttachResponse_Resize) isAttachResponse_Msg() {}
 
 type Check struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -1678,10 +1694,11 @@ const file_shellcamp_shellcamp_proto_rawDesc = "" +
 	"\x03msg\"V\n" +
 	"\tAttachEnd\x12,\n" +
 	"\x06reason\x18\x01 \x01(\x0e2\x14.shellcamp.EndReasonR\x06reason\x12\x1b\n" +
-	"\texit_code\x18\x02 \x01(\x05R\bexitCode\"W\n" +
+	"\texit_code\x18\x02 \x01(\x05R\bexitCode\"\x84\x01\n" +
 	"\x0eAttachResponse\x12\x14\n" +
 	"\x04data\x18\x01 \x01(\fH\x00R\x04data\x12(\n" +
-	"\x03end\x18\x02 \x01(\v2\x14.shellcamp.AttachEndH\x00R\x03endB\x05\n" +
+	"\x03end\x18\x02 \x01(\v2\x14.shellcamp.AttachEndH\x00R\x03end\x12+\n" +
+	"\x06resize\x18\x03 \x01(\v2\x11.shellcamp.ResizeH\x00R\x06resizeB\x05\n" +
 	"\x03msg\"\xb6\x03\n" +
 	"\x05Check\x128\n" +
 	"\vfile_exists\x18\x01 \x01(\v2\x15.shellcamp.FileExistsH\x00R\n" +
@@ -1822,34 +1839,35 @@ var file_shellcamp_shellcamp_proto_depIdxs = []int32{
 	7,  // 5: shellcamp.AttachRequest.resize:type_name -> shellcamp.Resize
 	2,  // 6: shellcamp.AttachEnd.reason:type_name -> shellcamp.EndReason
 	9,  // 7: shellcamp.AttachResponse.end:type_name -> shellcamp.AttachEnd
-	12, // 8: shellcamp.Check.file_exists:type_name -> shellcamp.FileExists
-	13, // 9: shellcamp.Check.file_contains:type_name -> shellcamp.FileContains
-	14, // 10: shellcamp.Check.user_exists:type_name -> shellcamp.UserExists
-	15, // 11: shellcamp.Check.group_member:type_name -> shellcamp.GroupMember
-	16, // 12: shellcamp.Check.process_running:type_name -> shellcamp.ProcessRunning
-	17, // 13: shellcamp.Check.port_listening:type_name -> shellcamp.PortListening
-	18, // 14: shellcamp.Check.script:type_name -> shellcamp.Script
-	11, // 15: shellcamp.CheckRequest.checks:type_name -> shellcamp.Check
-	20, // 16: shellcamp.CheckResponse.results:type_name -> shellcamp.CheckResult
-	28, // 17: shellcamp.ListResponse.ended:type_name -> shellcamp.ListResponse.EndedEntry
-	2,  // 18: shellcamp.ListResponse.EndedEntry.value:type_name -> shellcamp.EndReason
-	4,  // 19: shellcamp.SandboxService.Create:input_type -> shellcamp.CreateRequest
-	8,  // 20: shellcamp.SandboxService.Attach:input_type -> shellcamp.AttachRequest
-	19, // 21: shellcamp.SandboxService.Check:input_type -> shellcamp.CheckRequest
-	22, // 22: shellcamp.SandboxService.Stats:input_type -> shellcamp.StatsRequest
-	24, // 23: shellcamp.SandboxService.List:input_type -> shellcamp.ListRequest
-	26, // 24: shellcamp.SandboxService.Destroy:input_type -> shellcamp.DestroyRequest
-	5,  // 25: shellcamp.SandboxService.Create:output_type -> shellcamp.CreateResponse
-	10, // 26: shellcamp.SandboxService.Attach:output_type -> shellcamp.AttachResponse
-	21, // 27: shellcamp.SandboxService.Check:output_type -> shellcamp.CheckResponse
-	23, // 28: shellcamp.SandboxService.Stats:output_type -> shellcamp.StatsResponse
-	25, // 29: shellcamp.SandboxService.List:output_type -> shellcamp.ListResponse
-	27, // 30: shellcamp.SandboxService.Destroy:output_type -> shellcamp.DestroyResponse
-	25, // [25:31] is the sub-list for method output_type
-	19, // [19:25] is the sub-list for method input_type
-	19, // [19:19] is the sub-list for extension type_name
-	19, // [19:19] is the sub-list for extension extendee
-	0,  // [0:19] is the sub-list for field type_name
+	7,  // 8: shellcamp.AttachResponse.resize:type_name -> shellcamp.Resize
+	12, // 9: shellcamp.Check.file_exists:type_name -> shellcamp.FileExists
+	13, // 10: shellcamp.Check.file_contains:type_name -> shellcamp.FileContains
+	14, // 11: shellcamp.Check.user_exists:type_name -> shellcamp.UserExists
+	15, // 12: shellcamp.Check.group_member:type_name -> shellcamp.GroupMember
+	16, // 13: shellcamp.Check.process_running:type_name -> shellcamp.ProcessRunning
+	17, // 14: shellcamp.Check.port_listening:type_name -> shellcamp.PortListening
+	18, // 15: shellcamp.Check.script:type_name -> shellcamp.Script
+	11, // 16: shellcamp.CheckRequest.checks:type_name -> shellcamp.Check
+	20, // 17: shellcamp.CheckResponse.results:type_name -> shellcamp.CheckResult
+	28, // 18: shellcamp.ListResponse.ended:type_name -> shellcamp.ListResponse.EndedEntry
+	2,  // 19: shellcamp.ListResponse.EndedEntry.value:type_name -> shellcamp.EndReason
+	4,  // 20: shellcamp.SandboxService.Create:input_type -> shellcamp.CreateRequest
+	8,  // 21: shellcamp.SandboxService.Attach:input_type -> shellcamp.AttachRequest
+	19, // 22: shellcamp.SandboxService.Check:input_type -> shellcamp.CheckRequest
+	22, // 23: shellcamp.SandboxService.Stats:input_type -> shellcamp.StatsRequest
+	24, // 24: shellcamp.SandboxService.List:input_type -> shellcamp.ListRequest
+	26, // 25: shellcamp.SandboxService.Destroy:input_type -> shellcamp.DestroyRequest
+	5,  // 26: shellcamp.SandboxService.Create:output_type -> shellcamp.CreateResponse
+	10, // 27: shellcamp.SandboxService.Attach:output_type -> shellcamp.AttachResponse
+	21, // 28: shellcamp.SandboxService.Check:output_type -> shellcamp.CheckResponse
+	23, // 29: shellcamp.SandboxService.Stats:output_type -> shellcamp.StatsResponse
+	25, // 30: shellcamp.SandboxService.List:output_type -> shellcamp.ListResponse
+	27, // 31: shellcamp.SandboxService.Destroy:output_type -> shellcamp.DestroyResponse
+	26, // [26:32] is the sub-list for method output_type
+	20, // [20:26] is the sub-list for method input_type
+	20, // [20:20] is the sub-list for extension type_name
+	20, // [20:20] is the sub-list for extension extendee
+	0,  // [0:20] is the sub-list for field type_name
 }
 
 func init() { file_shellcamp_shellcamp_proto_init() }
@@ -1865,6 +1883,7 @@ func file_shellcamp_shellcamp_proto_init() {
 	file_shellcamp_shellcamp_proto_msgTypes[7].OneofWrappers = []any{
 		(*AttachResponse_Data)(nil),
 		(*AttachResponse_End)(nil),
+		(*AttachResponse_Resize)(nil),
 	}
 	file_shellcamp_shellcamp_proto_msgTypes[8].OneofWrappers = []any{
 		(*Check_FileExists)(nil),

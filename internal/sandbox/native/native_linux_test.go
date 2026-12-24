@@ -338,8 +338,8 @@ func TestNative(t *testing.T) {
 	if code, out, err := d.RunScript(ctx, id, "pwd; cat /etc/motd; cat; echo err >&2; exit 4"); err != nil || code != 4 || string(out) != "/root\nfrom the layer\nerr\n" {
 		t.Errorf("RunScript = %d, %q, %v; want 4, /root, the layer's motd, nothing from stdin, and stderr", code, out, err)
 	}
-	// a process cannot make the daemon hold megabytes of its argv
-	if _, _, err := d.RunScript(ctx, id, `sh -c 'sleep 9 #' $(head -c 100000 /dev/zero | tr '\0' b) >/dev/null 2>&1 &`); err != nil {
+	// a process cannot make the daemon hold megabytes of its argv; the : keeps sh from exec'ing sleep
+	if _, _, err := d.RunScript(ctx, id, `sh -c 'sleep 9; :' $(head -c 100000 /dev/zero | tr '\0' b) >/dev/null 2>&1 &`); err != nil {
 		t.Error(err)
 	}
 	if !eventually(func() bool {
