@@ -92,9 +92,6 @@ func TestLabs(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if f[0] == 'l' {
-			w.exec("INSERT INTO images (slug, version, rootfs_path, status) VALUES ('ubuntu-syslab', '24.04', '/', 'ready') ON CONFLICT DO NOTHING")
-		}
 		if sdb, err := w.s.repo.db.DB(); err != nil {
 			t.Fatal(err)
 		} else if _, err := sdb.Exec(string(sql)); err != nil { // not gorm: ? is a placeholder there
