@@ -1,19 +1,11 @@
 #!/bin/bash
-# Installs the systemd units as README says, then benchmarks, crashes and stops the
-# daemon, and fails on anything left behind. For a throwaway machine with the alpine
-# image in place and a migrated database; PG* says where. Run as root after make build.
+# Benchmarks an installed Shellcamp, then crashes and stops its daemon, and fails on anything
+# left behind. For a throwaway machine, as root after deploy/install.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 sc=/opt/shellcamp/bin/sandboxctl
 cg=/sys/fs/cgroup/system.slice/shellcampd.service
 
-id shellcamp || useradd --system shellcamp
-install -Dt /opt/shellcamp/bin bin/*
-install -d -m 750 -g shellcamp /etc/shellcamp
-env | grep ^PG >/etc/shellcamp/api.env
-echo fs.inotify.max_user_instances=1048576 >/etc/sysctl.d/60-shellcamp.conf
-sysctl -q --system
-cp deploy/*.service /etc/systemd/system/
 # the default is 50 sessions, the target 200
 install -d /run/systemd/system/shellcampd.service.d
 sed -n 's/^ExecStart=.*/[Service]\nExecStart=\n& -max-sessions 250/p' deploy/shellcampd.service >/run/systemd/system/shellcampd.service.d/test.conf
