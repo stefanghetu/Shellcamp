@@ -15,3 +15,10 @@ async function attach(id, query = '') {
   ws.binaryType = 'arraybuffer';
   return {ws, own: mode === 'rw'};
 }
+
+// el makes an element; kids are elements or text, never HTML.
+const el = (tag, props = {}, ...kids) => {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...kids);
+  return e;
+};

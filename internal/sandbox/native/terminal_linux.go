@@ -166,14 +166,12 @@ func (b *box) request(ctx context.Context, msg, oob []byte) (*terminal, error) {
 }
 
 // stop kills t's process group, unless t has exited: its pgid may be reused by then.
-func (b *box) stop(t *terminal) bool {
+func (b *box) stop(t *terminal) {
 	select {
 	case <-t.done:
-		return false
 	default:
 		// shortcut: a child that calls setsid escapes the group kill; give scripts their own cgroup.
 		b.ctl.Write(fmt.Appendf(nil, "kill %d", t.pid)) // init never replies to kill, so no request lock
-		return true
 	}
 }
 
@@ -222,15 +220,12 @@ func (d *Driver) RunScript(ctx context.Context, id, source string) (int, []byte,
 	defer stopRead()
 	// shortcut: reads until every writer is gone, so a background job holds the script to its timeout, as on docker.
 	out, err := sandbox.ReadOutput(t)
-	read := err == nil
 	code := 0
-	if read {
+	if err == nil {
 		code, _, err = t.Wait(ctx)
 	}
 	if ctx.Err() != nil {
-		if !b.stop(t) && read {
-			return t.code, out, t.err // it ended in time, only Wait lost the race
-		}
+		b.stop(t)
 		return 0, out, ctx.Err()
 	}
 	return code, out, err

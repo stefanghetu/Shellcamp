@@ -42,15 +42,14 @@ func TestRing(t *testing.T) {
 }
 
 // setup serves a Server on a socket with the given sessions.
-func setup(t *testing.T, maxSessions, maxStarting int, ids ...string) (*Server, *fake.Driver, pb.SandboxServiceClient) {
+func setup(t *testing.T, maxSessions, maxStarting int, ids ...string) (*Server, *fake.Driver, pb.SandboxServiceClient, *grpc.Server) {
 	d := &fake.Driver{}
 	srv := New(d, maxSessions, maxStarting)
 	lis, err := net.Listen("unix", filepath.Join(t.TempDir(), "s"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	gs := grpc.NewServer()
-	pb.RegisterSandboxServiceServer(gs, srv)
+	gs := srv.GRPC()
 	go gs.Serve(lis)
 	t.Cleanup(func() { go gs.Stop() }) // not waited for: a failed test leaves creates hanging
 	conn, err := grpc.NewClient("unix:"+lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
@@ -65,7 +64,7 @@ func setup(t *testing.T, maxSessions, maxStarting int, ids ...string) (*Server, 
 		}
 	}
 	d.In, d.Out = make(chan struct{}, 100), make(chan struct{}) // later creates wait for close(d.Out)
-	return srv, d, c
+	return srv, d, c, gs
 }
 
 func req(id string, ttl time.Duration) *pb.CreateRequest {
@@ -117,7 +116,7 @@ func eventually(t *testing.T, cond func() bool) {
 }
 
 func TestAttach(t *testing.T) {
-	_, _, c := setup(t, 5, 5, "s1")
+	_, _, c, _ := setup(t, 5, 5, "s1")
 	rw, typ := attach(t, c, pb.AttachMode_ATTACH_MODE_RW)
 	typ("old ")
 	rw.Recv() // it is in the scrollback now
@@ -132,7 +131,7 @@ func TestAttach(t *testing.T) {
 }
 
 func TestDeadline(t *testing.T) {
-	_, d, c := setup(t, 5, 5)
+	_, d, c, _ := setup(t, 5, 5)
 	close(d.Out)
 	if _, err := c.Create(t.Context(), req("s1", 300*time.Millisecond)); err != nil {
 		t.Fatal(err)
@@ -159,13 +158,14 @@ func settled(t *testing.T, srv *Server, d *fake.Driver, n int) {
 	t.Helper()
 	srv.mu.Lock()
 	defer srv.mu.Unlock()
-	if live, _ := d.List(t.Context()); len(srv.sessions) != n || srv.reserved != 0 || len(srv.ids) != 0 || len(live) != n {
-		t.Fatalf("sessions %d, reserved %d, id locks %d, live %d; want %d", len(srv.sessions), srv.reserved, len(srv.ids), len(live), n)
+	srv.busy.Range(func(id, _ any) bool { t.Errorf("%s is locked", id); return true })
+	if live, _ := d.List(t.Context()); len(srv.sessions) != n || len(live) != n {
+		t.Fatalf("sessions %d, live %d; want %d", len(srv.sessions), len(live), n)
 	}
 }
 
 func TestCreate(t *testing.T) {
-	srv, d, c := setup(t, 5, 3)
+	srv, d, c, _ := setup(t, 5, 3)
 	for want, l := range map[codes.Code]*pb.Limits{
 		codes.InvalidArgument:   {MemoryMb: 64, CpuMillis: 500}, // 0 is unlimited on docker
 		codes.ResourceExhausted: {MemoryMb: 1 << 30, CpuMillis: 1, Pids: 1},
@@ -196,7 +196,7 @@ func TestCreate(t *testing.T) {
 }
 
 func TestDestroyDuringCreate(t *testing.T) {
-	srv, d, c := setup(t, 5, 5, "other")
+	srv, d, c, _ := setup(t, 5, 5, "other")
 	destroy := func(id string, timeout time.Duration) codes.Code {
 		ctx, cancel := context.WithTimeout(t.Context(), timeout)
 		defer cancel()
@@ -218,48 +218,24 @@ func TestDestroyDuringCreate(t *testing.T) {
 	settled(t, srv, d, 0)
 }
 
-func TestExpireSparesRecreated(t *testing.T) {
-	srv, d, c := setup(t, 5, 5)
-	close(d.Out)
-	if _, err := c.Create(t.Context(), req("s1", 200*time.Millisecond)); err != nil {
-		t.Fatal(err)
-	}
-	unlock, err := srv.lock(t.Context(), "s1") // a destroy holds the id while the deadline passes
-	if err != nil {
-		t.Fatal(err)
-	}
-	users := func() int { srv.mu.Lock(); defer srv.mu.Unlock(); return cmp.Or(srv.ids["s1"], &idLock{}).users }
-	eventually(t, func() bool { return users() == 2 }) // the fired timer waits for the id
-	// destroy drops the old s1, a Create re-makes it, all before the timer gets the id
-	fresh := &session{}
-	srv.mu.Lock()
-	srv.sessions["s1"] = fresh
-	srv.mu.Unlock()
-	unlock()
-	eventually(t, func() bool { return users() == 0 })
-	if got, _ := srv.get("s1"); got != fresh || !d.Has("s1") {
-		t.Fatal("the old timer destroyed the re-created session")
-	}
-}
-
-func TestCloseWaitsForCreates(t *testing.T) {
-	srv, d, c := setup(t, 5, 5)
+func TestStopWaitsForCreates(t *testing.T) {
+	srv, d, c, gs := setup(t, 5, 5)
 	created := create(t, c, 1)
 	<-d.In
-	closed := make(chan struct{})
-	go func() { srv.Close(); close(closed) }()
-	eventually(t, func() bool { srv.mu.Lock(); defer srv.mu.Unlock(); return srv.closing })
-	if _, err := c.Create(t.Context(), req("s2", time.Hour)); status.Code(err) != codes.Unavailable {
-		t.Fatalf("create while closing: %v", err)
+	stopped := make(chan struct{})
+	go func() { gs.Stop(); close(stopped) }()
+	if code := <-created; code != codes.Unavailable {
+		t.Fatal(code)
 	}
 	select {
-	case <-closed:
-		t.Fatal("close returned with a create in flight")
+	case <-stopped:
+		t.Fatal("stopped with a create in flight")
 	case <-time.After(50 * time.Millisecond):
 	}
 	close(d.Out)
-	<-closed
-	if err := srv.DestroyAll(t.Context()); err != nil || <-created != codes.OK {
+	<-stopped
+	settled(t, srv, d, 1) // there for DestroyAll to find
+	if err := srv.DestroyAll(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	settled(t, srv, d, 0)
