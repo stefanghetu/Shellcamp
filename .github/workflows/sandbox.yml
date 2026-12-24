@@ -1,6 +1,6 @@
 name: sandbox
 
-# Vet and tests, then the native driver's root-only test: runners have passwordless sudo.
+# Vet and tests, then the native driver and the systemd units as root: runners have passwordless sudo.
 on:
   push:
   pull_request:
@@ -52,3 +52,12 @@ jobs:
           make build
           go test -c -o internal/session/session.test ./internal/session
           cd internal/session && sudo TEST_DB_URL="$TEST_DB_URL" SHELLCAMP_LABS=native ./session.test -test.run TestLabs -test.v
+      - name: under systemd, 1000 sandboxes, a crash and a stop
+        env:
+          PGHOST: localhost
+          PGUSER: shellcamp
+          PGPASSWORD: shellcamp
+          PGDATABASE: shellcamp
+        run: |
+          cat migrations/*.up.sql | psql -q -v ON_ERROR_STOP=1
+          sudo --preserve-env=PGHOST,PGUSER,PGPASSWORD,PGDATABASE scripts/test-deploy.sh
