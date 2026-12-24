@@ -6,10 +6,17 @@ INSERT INTO users (username, email, password_hash, display_name, role)
 VALUES ('admin', 'admin@shellcamp.local', '!', 'Admin', 'admin')
 ON CONFLICT DO NOTHING;
 
---temporary values, still need to agree on slug/version/rootfs_path with stefan
+--images live in /var/lib/shellcamp/images/<slug>/<version>/rootfs, the layout the runtime reads
 INSERT INTO images (slug, version, description, rootfs_path, status)
 VALUES ('ubuntu-base', '24.04', 'Ubuntu 24.04 base rootfs',
         '/var/lib/shellcamp/images/ubuntu-base/24.04/rootfs', 'ready')
+ON CONFLICT DO NOTHING;
+
+--syslab is a layer on top of ubuntu-base (strace and friends), a slug ending in -syslab gets the syslab profile
+INSERT INTO images (slug, version, description, base_image_id, rootfs_path, status)
+SELECT 'ubuntu-syslab', '24.04', 'ubuntu-base plus strace, for the system labs',
+       b.id, '/var/lib/shellcamp/images/ubuntu-syslab/24.04/rootfs', 'ready'
+FROM images b WHERE b.slug = 'ubuntu-base' AND b.version = '24.04'
 ON CONFLICT DO NOTHING;
 
 INSERT INTO categories (slug, name, sort_order) VALUES
@@ -32,20 +39,20 @@ JOIN users u      ON u.username = 'admin'
 ON CONFLICT DO NOTHING;
 
 --on conflict doesnt work with the deferrable (lab_id, step_number) key so i skip existing steps myself
---check_spec is a guess for now, the runtime decides the real format
+--check_spec is the json of CheckRequest without the session, see checks.ParseSpec
 INSERT INTO lab_steps (lab_id, step_number, title, instructions, hint, check_spec)
 SELECT l.id, v.n, v.title, v.instructions, v.hint, v.spec::jsonb
 FROM (VALUES
-    ('first-steps', 1, 'Where am I?', 'Print the current directory with pwd.', 'Type pwd and press Enter.',
-     '{"type": "command", "run": "true"}'),
+    ('first-steps', 1, 'Where am I?', 'Save the output of pwd to ~/where.txt.', 'pwd > ~/where.txt',
+     '{"checks": [{"fileContains": {"path": "/root/where.txt", "substring": "/root"}}]}'),
     ('first-steps', 2, 'Make a directory', 'Create a directory named projects in your home.', 'Use mkdir.',
-     '{"type": "command", "run": "test -d ~/projects"}'),
+     '{"checks": [{"fileExists": {"path": "/root/projects"}}]}'),
     ('first-steps', 3, 'Go inside', 'Create notes.txt inside ~/projects.', 'cd projects, then touch notes.txt.',
-     '{"type": "command", "run": "test -f ~/projects/notes.txt"}'),
+     '{"checks": [{"fileExists": {"path": "/root/projects/notes.txt"}}]}'),
     ('file-permissions', 1, 'Create a script', 'Create ~/hello.sh containing: echo hello', 'Use echo with >.',
-     '{"type": "command", "run": "test -f ~/hello.sh"}'),
+     '{"checks": [{"fileContains": {"path": "/root/hello.sh", "substring": "echo hello"}}]}'),
     ('file-permissions', 2, 'Make it executable', 'Give the owner execute permission on ~/hello.sh.', 'chmod u+x',
-     '{"type": "command", "run": "test -x ~/hello.sh"}')
+     '{"checks": [{"script": {"source": "test -x /root/hello.sh || { echo ''~/hello.sh is not executable''; exit 1; }"}}]}')
 ) AS v(lab_slug, n, title, instructions, hint, spec)
 JOIN labs l ON l.slug = v.lab_slug
 WHERE NOT EXISTS (
