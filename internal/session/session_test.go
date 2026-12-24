@@ -579,6 +579,34 @@ func TestReconcile(t *testing.T) {
 	}
 }
 
+// A shell that ends with no terminal open closes its session all the same.
+func TestExitUnwatched(t *testing.T) {
+	w := setup(t)
+	exit := func(id string) {
+		st, err := w.s.daemon.Attach(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		st.Send(&pb.AttachRequest{Msg: &pb.AttachRequest_Start{Start: &pb.AttachStart{SessionId: id, Mode: pb.AttachMode_ATTACH_MODE_RW}}})
+		st.Send(&pb.AttachRequest{Msg: &pb.AttachRequest_Data{Data: []byte("exit")}})
+		for m := new(pb.AttachResponse); m.GetEnd() == nil; {
+			if m, err = st.Recv(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	dead := w.start(ann, pub)
+	exit(dead)
+	next := w.start(ann, pub) // a new one, not the dead one
+	w.is(dead, stopped)
+	exit(next)
+	w.reconcile()
+	w.is(next, stopped)
+	if !w.f.Has() {
+		t.Fatal("a dead shell kept its sandbox")
+	}
+}
+
 func TestReconcileStarting(t *testing.T) {
 	w := setup(t)
 	row := func(who int, age string) (id string) {

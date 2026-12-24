@@ -127,6 +127,9 @@ func (s *Service) start(ctx context.Context, a Actor, labID int64) (sess Session
 	if err := s.expire(ctx); err != nil { // unreconciled expired rows must not block the start
 		return sess, false, err
 	}
+	if _, err := s.list(ctx); err != nil { // nor must a shell that ended with no terminal open
+		log.Printf("list: %v", err)
+	}
 	sess = Session{UserID: a.ID, LabID: labID, ImageID: lab.ImageID, State: starting, ExpiresAt: time.Now().Add(firstLife)}
 	if created, err = s.repo.claim(ctx, &sess); err != nil {
 		return sess, false, err
@@ -134,7 +137,6 @@ func (s *Service) start(ctx context.Context, a Actor, labID int64) (sess Session
 	if sess.LabID != labID {
 		return sess, false, &Error{409, "you already have a session of another lab, stop it first", sess.ID}
 	}
-	// shortcut: an exited shell is handed out dead; skip it once List reports exits.
 	if created {
 		if err := s.launch(ctx, sess); err != nil {
 			return sess, false, err
