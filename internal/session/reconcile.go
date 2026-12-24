@@ -25,6 +25,17 @@ func (s *Service) Run() {
 	}
 }
 
+// list asks the daemon for its sandboxes and closes the rows of ended shells.
+func (s *Service) list(ctx context.Context) (*pb.ListResponse, error) {
+	lctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	resp, err := s.daemon.List(lctx, &pb.ListRequest{})
+	for id, why := range resp.GetEnded() {
+		s.gone(ctx, id, why)
+	}
+	return resp, err
+}
+
 // reconcile closes sessions out of time, destroys sandboxes without a live row
 // and fails live rows without a sandbox.
 func (s *Service) reconcile(ctx context.Context) error {
@@ -42,9 +53,7 @@ func (s *Service) reconcile(ctx context.Context) error {
 
 	// read the daemon first: a row is always older than its sandbox, so a
 	// listed sandbox with no live row is surely an orphan.
-	lctx, cancel := context.WithTimeout(ctx, 10*time.Second)
-	defer cancel()
-	resp, err := s.daemon.List(lctx, &pb.ListRequest{})
+	resp, err := s.list(ctx)
 	if err != nil {
 		return err
 	}

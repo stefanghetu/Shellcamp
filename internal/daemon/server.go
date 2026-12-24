@@ -290,7 +290,17 @@ func (s *Server) List(ctx context.Context, _ *pb.ListRequest) (*pb.ListResponse,
 	if err != nil {
 		return nil, grpcErr(err)
 	}
-	return &pb.ListResponse{SessionIds: ids}, nil
+	ended := map[string]pb.EndReason{}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for id, sess := range s.sessions {
+		select {
+		case <-sess.done:
+			ended[id] = sess.end.Reason
+		default:
+		}
+	}
+	return &pb.ListResponse{SessionIds: ids, Ended: ended}, nil
 }
 
 func (s *Server) Attach(stream grpc.BidiStreamingServer[pb.AttachRequest, pb.AttachResponse]) error {
