@@ -100,39 +100,26 @@ async function load(id) {
   tick();
 }
 
-// everything from the lab goes in as text, never as HTML.
 // shortcut: markdown shows as written, render it with the lab page's sanitizer once that exists.
-function el(tag, text, cls = '') {
-  return Object.assign(document.createElement(tag), {textContent: text, className: cls});
-}
-
 function card(step) {
-  const li = el('li', '', step.completed ? 'done' : '');
-  li.id = 'step-' + step.id;
-  li.append(el('h2', step.title), el('p', step.instructions));
-  if (step.hint) {
-    const d = el('details', '');
-    d.append(el('summary', 'Hint'), el('p', step.hint));
-    li.append(d);
-  }
-  const btn = el('button', 'Verify', 'verify');
-  const out = el('div', '');
-  out.setAttribute('role', 'status');
-  btn.hidden = true; // until the ticket says the session is ours
+  const out = el('div', {role: 'status'});
+  const say = (text, className) => out.replaceChildren(el('p', {className}, text));
+  const btn = el('button', {className: 'verify', hidden: true}, 'Verify'); // until the ticket says the session is ours
   btn.onclick = async () => {
     btn.disabled = true;
-    out.replaceChildren(el('p', 'checking...'));
+    say('checking...', '');
     try {
       const v = await call('POST', `/sessions/${sess.id}/steps/${step.id}/verify`);
-      const failed = v.results.filter(r => !r.passed);
-      out.replaceChildren(...(v.passed ? [el('p', 'Passed.', 'ok')] : failed.map(r => el('p', r.message || 'Not yet.', 'bad'))));
+      if (v.passed) say('Passed.', 'ok');
+      else out.replaceChildren(...v.results.filter(r => !r.passed).map(r => el('p', {className: 'bad'}, r.message || 'Not yet.')));
     } catch (e) {
-      out.replaceChildren(el('p', e.message, 'bad'));
+      say(e.message, 'bad');
     }
     btn.disabled = false;
   };
-  li.append(btn, out);
-  return li;
+  return el('li', {id: 'step-' + step.id, className: step.completed ? 'done' : ''},
+    el('h2', {}, step.title), el('p', {}, step.instructions),
+    step.hint ? el('details', {}, el('summary', {}, 'Hint'), el('p', {}, step.hint)) : '', btn, out);
 }
 
 function controls(on) {

@@ -33,12 +33,6 @@ const status = document.getElementById('status');
 const cards = new Map(); // session id -> card
 const seen = new IntersectionObserver(es => es.forEach(e => cards.get(e.target.id)?.show(e.isIntersecting)));
 
-const el = (tag, props = {}, ...kids) => {
-  const e = Object.assign(document.createElement(tag), props);
-  e.append(...kids);
-  return e;
-};
-
 function card(s, admin) {
   const info = el('span');
   const head = el('header', undefined, el('b', {textContent: s.username}), info,

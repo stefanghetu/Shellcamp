@@ -92,10 +92,9 @@ func serve(t *testing.T, db *gorm.DB, d *daemon.Server) *world {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gs := grpc.NewServer()
-	pb.RegisterSandboxServiceServer(gs, d)
+	gs := d.GRPC()
 	go gs.Serve(lis)
-	t.Cleanup(gs.Stop)
+	t.Cleanup(func() { go gs.Stop() }) // not waited for: a failed test leaves creates hanging
 	conn, err := grpc.NewClient("unix:"+lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		t.Fatal(err)

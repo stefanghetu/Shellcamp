@@ -142,15 +142,11 @@ func timed(name string, k int, f func(i int) error) {
 
 func row(name string, d []time.Duration, errs int) {
 	slices.Sort(d)
-	ms := func(p float64) string { return fmt.Sprintf("%.1fms", float64(percentile(d, p))/1e6) }
-	fmt.Printf("%-22s %5d %9s %9s %9s %9s %6d\n", name, len(d), ms(50), ms(95), ms(99), ms(100), errs)
-}
-
-// percentile is nearest-rank over sorted d; 0 for no samples.
-func percentile(d []time.Duration, p float64) time.Duration {
-	if len(d) == 0 {
-		return 0
+	ms := func(p float64) string { // nearest rank
+		if len(d) == 0 {
+			return "-"
+		}
+		return fmt.Sprintf("%.1fms", float64(d[int(math.Ceil(p*float64(len(d))))-1])/1e6)
 	}
-	i := int(math.Ceil(p/100*float64(len(d)))) - 1
-	return d[max(0, min(i, len(d)-1))]
+	fmt.Printf("%-22s %5d %9s %9s %9s %9s %6d\n", name, len(d), ms(.5), ms(.95), ms(.99), ms(1), errs)
 }
