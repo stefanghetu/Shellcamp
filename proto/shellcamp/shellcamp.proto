@@ -102,6 +102,7 @@ message AttachResponse {
   oneof msg {
     bytes data = 1; // terminal output
     AttachEnd end = 2;
+    Resize resize = 3; // the terminal's size, first and when it changes, for those who watch
   }
 }
 
