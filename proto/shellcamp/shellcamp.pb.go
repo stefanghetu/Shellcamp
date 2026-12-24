@@ -1512,6 +1512,7 @@ func (*ListRequest) Descriptor() ([]byte, []int) {
 type ListResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	SessionIds    []string               `protobuf:"bytes,1,rep,name=session_ids,json=sessionIds,proto3" json:"session_ids,omitempty"`
+	Ended         map[string]EndReason   `protobuf:"bytes,2,rep,name=ended,proto3" json:"ended,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"varint,2,opt,name=value,enum=shellcamp.EndReason"` // those of them whose shell is over: EXIT or OOM
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1549,6 +1550,13 @@ func (*ListResponse) Descriptor() ([]byte, []int) {
 func (x *ListResponse) GetSessionIds() []string {
 	if x != nil {
 		return x.SessionIds
+	}
+	return nil
+}
+
+func (x *ListResponse) GetEnded() map[string]EndReason {
+	if x != nil {
+		return x.Ended
 	}
 	return nil
 }
@@ -1723,10 +1731,15 @@ const file_shellcamp_shellcamp_proto_rawDesc = "" +
 	"\x0ecpu_usage_usec\x18\x01 \x01(\x04R\fcpuUsageUsec\x12!\n" +
 	"\fmemory_bytes\x18\x02 \x01(\x04R\vmemoryBytes\x12\x12\n" +
 	"\x04pids\x18\x03 \x01(\rR\x04pids\"\r\n" +
-	"\vListRequest\"/\n" +
+	"\vListRequest\"\xb9\x01\n" +
 	"\fListResponse\x12\x1f\n" +
 	"\vsession_ids\x18\x01 \x03(\tR\n" +
-	"sessionIds\"/\n" +
+	"sessionIds\x128\n" +
+	"\x05ended\x18\x02 \x03(\v2\".shellcamp.ListResponse.EndedEntryR\x05ended\x1aN\n" +
+	"\n" +
+	"EndedEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12*\n" +
+	"\x05value\x18\x02 \x01(\x0e2\x14.shellcamp.EndReasonR\x05value:\x028\x01\"/\n" +
 	"\x0eDestroyRequest\x12\x1d\n" +
 	"\n" +
 	"session_id\x18\x01 \x01(\tR\tsessionId\"\x11\n" +
@@ -1767,7 +1780,7 @@ func file_shellcamp_shellcamp_proto_rawDescGZIP() []byte {
 }
 
 var file_shellcamp_shellcamp_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_shellcamp_shellcamp_proto_msgTypes = make([]protoimpl.MessageInfo, 25)
+var file_shellcamp_shellcamp_proto_msgTypes = make([]protoimpl.MessageInfo, 26)
 var file_shellcamp_shellcamp_proto_goTypes = []any{
 	(Profile)(0),                  // 0: shellcamp.Profile
 	(AttachMode)(0),               // 1: shellcamp.AttachMode
@@ -1797,12 +1810,13 @@ var file_shellcamp_shellcamp_proto_goTypes = []any{
 	(*ListResponse)(nil),          // 25: shellcamp.ListResponse
 	(*DestroyRequest)(nil),        // 26: shellcamp.DestroyRequest
 	(*DestroyResponse)(nil),       // 27: shellcamp.DestroyResponse
-	(*timestamppb.Timestamp)(nil), // 28: google.protobuf.Timestamp
+	nil,                           // 28: shellcamp.ListResponse.EndedEntry
+	(*timestamppb.Timestamp)(nil), // 29: google.protobuf.Timestamp
 }
 var file_shellcamp_shellcamp_proto_depIdxs = []int32{
 	3,  // 0: shellcamp.CreateRequest.limits:type_name -> shellcamp.Limits
 	0,  // 1: shellcamp.CreateRequest.profile:type_name -> shellcamp.Profile
-	28, // 2: shellcamp.CreateRequest.deadline:type_name -> google.protobuf.Timestamp
+	29, // 2: shellcamp.CreateRequest.deadline:type_name -> google.protobuf.Timestamp
 	1,  // 3: shellcamp.AttachStart.mode:type_name -> shellcamp.AttachMode
 	6,  // 4: shellcamp.AttachRequest.start:type_name -> shellcamp.AttachStart
 	7,  // 5: shellcamp.AttachRequest.resize:type_name -> shellcamp.Resize
@@ -1817,23 +1831,25 @@ var file_shellcamp_shellcamp_proto_depIdxs = []int32{
 	18, // 14: shellcamp.Check.script:type_name -> shellcamp.Script
 	11, // 15: shellcamp.CheckRequest.checks:type_name -> shellcamp.Check
 	20, // 16: shellcamp.CheckResponse.results:type_name -> shellcamp.CheckResult
-	4,  // 17: shellcamp.SandboxService.Create:input_type -> shellcamp.CreateRequest
-	8,  // 18: shellcamp.SandboxService.Attach:input_type -> shellcamp.AttachRequest
-	19, // 19: shellcamp.SandboxService.Check:input_type -> shellcamp.CheckRequest
-	22, // 20: shellcamp.SandboxService.Stats:input_type -> shellcamp.StatsRequest
-	24, // 21: shellcamp.SandboxService.List:input_type -> shellcamp.ListRequest
-	26, // 22: shellcamp.SandboxService.Destroy:input_type -> shellcamp.DestroyRequest
-	5,  // 23: shellcamp.SandboxService.Create:output_type -> shellcamp.CreateResponse
-	10, // 24: shellcamp.SandboxService.Attach:output_type -> shellcamp.AttachResponse
-	21, // 25: shellcamp.SandboxService.Check:output_type -> shellcamp.CheckResponse
-	23, // 26: shellcamp.SandboxService.Stats:output_type -> shellcamp.StatsResponse
-	25, // 27: shellcamp.SandboxService.List:output_type -> shellcamp.ListResponse
-	27, // 28: shellcamp.SandboxService.Destroy:output_type -> shellcamp.DestroyResponse
-	23, // [23:29] is the sub-list for method output_type
-	17, // [17:23] is the sub-list for method input_type
-	17, // [17:17] is the sub-list for extension type_name
-	17, // [17:17] is the sub-list for extension extendee
-	0,  // [0:17] is the sub-list for field type_name
+	28, // 17: shellcamp.ListResponse.ended:type_name -> shellcamp.ListResponse.EndedEntry
+	2,  // 18: shellcamp.ListResponse.EndedEntry.value:type_name -> shellcamp.EndReason
+	4,  // 19: shellcamp.SandboxService.Create:input_type -> shellcamp.CreateRequest
+	8,  // 20: shellcamp.SandboxService.Attach:input_type -> shellcamp.AttachRequest
+	19, // 21: shellcamp.SandboxService.Check:input_type -> shellcamp.CheckRequest
+	22, // 22: shellcamp.SandboxService.Stats:input_type -> shellcamp.StatsRequest
+	24, // 23: shellcamp.SandboxService.List:input_type -> shellcamp.ListRequest
+	26, // 24: shellcamp.SandboxService.Destroy:input_type -> shellcamp.DestroyRequest
+	5,  // 25: shellcamp.SandboxService.Create:output_type -> shellcamp.CreateResponse
+	10, // 26: shellcamp.SandboxService.Attach:output_type -> shellcamp.AttachResponse
+	21, // 27: shellcamp.SandboxService.Check:output_type -> shellcamp.CheckResponse
+	23, // 28: shellcamp.SandboxService.Stats:output_type -> shellcamp.StatsResponse
+	25, // 29: shellcamp.SandboxService.List:output_type -> shellcamp.ListResponse
+	27, // 30: shellcamp.SandboxService.Destroy:output_type -> shellcamp.DestroyResponse
+	25, // [25:31] is the sub-list for method output_type
+	19, // [19:25] is the sub-list for method input_type
+	19, // [19:19] is the sub-list for extension type_name
+	19, // [19:19] is the sub-list for extension extendee
+	0,  // [0:19] is the sub-list for field type_name
 }
 
 func init() { file_shellcamp_shellcamp_proto_init() }
@@ -1865,7 +1881,7 @@ func file_shellcamp_shellcamp_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_shellcamp_shellcamp_proto_rawDesc), len(file_shellcamp_shellcamp_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   25,
+			NumMessages:   26,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
