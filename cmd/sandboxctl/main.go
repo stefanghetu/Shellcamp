@@ -33,7 +33,9 @@ const usage = `usage: sandboxctl [-socket path] <command>
   stats <id>
   ls
   rm <id>
-  bench [-n 30] [-cycles 0]`
+  bench [-n 30] [-cycles 0]
+  image build [-force] [-db url] <dir>...   e.g. images/ubuntu-base, as root and with docker
+  image verify [slug:version]...            all of them without a name`
 
 const detachKey = 0x1d // Ctrl-]
 
@@ -46,6 +48,12 @@ func main() {
 	if flag.NArg() == 0 {
 		flag.Usage()
 		os.Exit(2)
+	}
+	if flag.Arg(0) == "image" {
+		if err := images(flag.Args()[1:]); err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
 	conn, err := grpc.NewClient("unix:"+*socket, grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
