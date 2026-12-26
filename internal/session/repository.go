@@ -66,7 +66,10 @@ func (r repo) claim(ctx context.Context, s *Session) (created bool, err error) {
 			return nil
 		}
 		created = true
-		return tx.Create(s).Error
+		if err := tx.Create(s).Error; err != nil {
+			return err
+		}
+		return tx.Exec("UPDATE labs SET starts_count = starts_count + 1 WHERE id = ?", s.LabID).Error
 	})
 	return created, err
 }

@@ -14,10 +14,13 @@ import (
 )
 
 type Landing struct {
-	Labs       int64      `json:"labs"`
-	Users      int64      `json:"users"`
-	StepsDone  int64      `json:"steps_done"`
-	NewestLabs []lab.Card `json:"newest_labs" gorm:"-"`
+	Labs         int64          `json:"labs"`
+	Users        int64          `json:"users"`
+	StepsDone    int64          `json:"steps_done"`
+	LiveSessions int64          `json:"live_sessions"`
+	NewestLabs   []lab.Card     `json:"newest_labs" gorm:"-"`
+	PopularLabs  []lab.Card     `json:"popular_labs" gorm:"-"`
+	Categories   []lab.Category `json:"categories" gorm:"-"`
 }
 
 type Handler struct {
@@ -31,7 +34,7 @@ type Handler struct {
 
 func NewHandler(db *gorm.DB, labs *lab.Service) *Handler { return &Handler{db: db, labs: labs} }
 
-// get counts at most once a minute, it's the page everybody opens
+// get counts at most every 30 seconds, it's the page everybody opens
 func (h *Handler) get(ctx context.Context) (Landing, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -42,12 +45,19 @@ func (h *Handler) get(ctx context.Context) (Landing, error) {
 	err := h.db.WithContext(ctx).Raw(`SELECT
 		(SELECT count(*) FROM labs WHERE status = 'published') AS labs,
 		(SELECT count(*) FROM users WHERE banned_at IS NULL) AS users,
-		(SELECT count(*) FROM step_completions) AS steps_done`).Scan(&l).Error
+		(SELECT count(*) FROM step_completions) AS steps_done,
+		(SELECT count(*) FROM sessions WHERE state = 'running') AS live_sessions`).Scan(&l).Error
 	if err == nil {
-		l.NewestLabs, err = h.labs.Newest(ctx, 6)
+		l.NewestLabs, err = h.labs.First(ctx, "newest", 6)
 	}
 	if err == nil {
-		h.last, h.until = l, time.Now().Add(time.Minute)
+		l.PopularLabs, err = h.labs.First(ctx, "popular", 6)
+	}
+	if err == nil {
+		l.Categories, err = h.labs.Categories(ctx)
+	}
+	if err == nil {
+		h.last, h.until = l, time.Now().Add(30*time.Second)
 	}
 	return l, err
 }

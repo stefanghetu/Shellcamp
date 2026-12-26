@@ -20,7 +20,7 @@ func TestLanding(t *testing.T) {
 	}
 	var l Landing
 	testhttp.New(t, 0, NewHandler(db, lab.NewService(db)).Register).Call(200, 0, "GET", "/landing", "", &l)
-	if l.Labs != 1 || l.Users != 1 || len(l.NewestLabs) != 1 || l.NewestLabs[0].Slug != "one" {
+	if l.Labs != 1 || l.Users != 1 || len(l.NewestLabs) != 1 || l.NewestLabs[0].Slug != "one" || len(l.PopularLabs) != 1 || len(l.Categories) != 1 {
 		t.Fatalf("landing = %+v", l)
 	}
 }

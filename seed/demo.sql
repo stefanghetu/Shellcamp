@@ -45,6 +45,10 @@ JOIN lab_steps s ON s.lab_id = l.id AND s.step_number <= 1 + (u.id + l.id) % 3
 WHERE u.email LIKE '%@example.com'
 ON CONFLICT DO NOTHING;
 
+--as if everybody who did a step started the lab once
+UPDATE labs l SET starts_count = greatest(starts_count,
+    (SELECT count(DISTINCT d.user_id) FROM step_completions d JOIN lab_steps s ON s.id = d.step_id WHERE s.lab_id = l.id));
+
 INSERT INTO classrooms (owner_id, name, description, join_code, join_mode)
 SELECT u.id, 'Operating Systems ' || (130 + n), 'Lab classes, group ' || (130 + n) || '.', 'DEMO000' || n,
        CASE WHEN n % 2 = 0 THEN 'request' ELSE 'open' END

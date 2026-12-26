@@ -72,7 +72,7 @@ async function pages(path, list, empty, draw) {
 
 const labCard = l => el('a', {className: 'card', href: '#/labs/' + l.id},
   el('h3', {}, l.title), el('p', {}, l.summary),
-  el('div', {className: 'meta'}, el('span', {}, l.category_name), el('span', {}, l.difficulty), el('span', {}, `${l.estimated_minutes} min`),
+  el('div', {className: 'meta'}, el('span', {}, l.category_name), el('span', {}, l.difficulty), el('span', {}, `${l.estimated_minutes} min`), l.starts_count ? el('span', {}, count(l.starts_count, 'start')) : '',
     l.status === 'published' ? '' : el('span', {className: 'bad'}, l.status)));
 
 const difficulties = ['beginner', 'intermediate', 'advanced'].map(d => [d, d]);
@@ -87,9 +87,13 @@ const views = {
         el('p', {}, 'Pick a lab and get your own machine in under a second. Follow the steps, and every one is checked on the spot.'),
         el('div', {className: 'row'}, link('#/labs', 'Browse the labs', 'main'), me ? '' : link('#/register', 'Create an account')),
         el('div', {className: 'term', ariaHidden: true}, '~# sleep 1000 &\n[1] 42\n~# kill -STOP $!\n', el('span', {className: 'ok'}, '✓ Pause: passed')),
-        el('p', {className: 'meta'}, `${count(l.labs, 'lab')}, ${count(l.users, 'user')}, ${count(l.steps_done, 'step')} solved so far`)),
+        el('p', {className: 'meta'}, `${count(l.labs, 'lab')}, ${count(l.users, 'user')}, ${count(l.steps_done, 'step')} solved so far, ${count(l.live_sessions, 'terminal')} open now`)),
+      el('h2', {}, 'Popular labs'),
+      el('div', {className: 'grid'}, ...l.popular_labs.map(labCard)),
       el('h2', {}, 'New labs'),
       el('div', {className: 'grid'}, ...l.newest_labs.map(labCard)),
+      el('h2', {}, 'Categories'),
+      el('div', {className: 'row'}, ...l.categories.map(c => link('#/labs?category=' + c.slug, `${c.name} (${c.labs})`))),
     ];
   },
 
@@ -102,8 +106,9 @@ const views = {
       select({name: 'category', ariaLabel: 'Category', value: q.get('category') ?? ''},
         [['', 'all categories'], ...categories.map(c => [c.slug, `${c.name} (${c.labs})`])]),
       select({name: 'difficulty', ariaLabel: 'Difficulty', value: q.get('difficulty') ?? ''}, [['', 'any difficulty'], ...difficulties]),
+      select({name: 'minutes', ariaLabel: 'Length', value: q.get('minutes') ?? ''}, [['', 'any length'], ...[15, 30, 60].map(m => [m, `up to ${m} min`])]),
       select({name: 'sort', ariaLabel: 'Sort', value: q.get('sort') ?? 'newest'},
-        [['newest', 'newest first'], ['oldest', 'oldest first'], ['title', 'by title'], ['shortest', 'shortest first']]));
+        [['newest', 'newest first'], ['oldest', 'oldest first'], ['title', 'by title'], ['shortest', 'shortest first'], ['longest', 'longest first'], ['popular', 'most popular']]));
     const go = () => location.hash = '#/labs?' + new URLSearchParams([...new FormData(f)].filter(([, v]) => v));
     f.onchange = go;
     f.onsubmit = e => { e.preventDefault(); go(); };

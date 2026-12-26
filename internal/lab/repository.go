@@ -22,12 +22,13 @@ type Card struct {
 	Difficulty       string     `json:"difficulty"`
 	EstimatedMinutes int        `json:"estimated_minutes"`
 	Status           string     `json:"status"`
+	StartsCount      int        `json:"starts_count"`
 	PublishedAt      *time.Time `json:"published_at"`
 	CategorySlug     string     `json:"category_slug"`
 	CategoryName     string     `json:"category_name"`
 }
 
-const cardColumns = `l.id, l.slug, l.title, l.summary, l.difficulty, l.estimated_minutes, l.status, l.published_at,
+const cardColumns = `l.id, l.slug, l.title, l.summary, l.difficulty, l.estimated_minutes, l.status, l.starts_count, l.published_at,
 	c.slug AS category_slug, c.name AS category_name`
 
 // sorts of the catalog, each one has its index
@@ -36,11 +37,16 @@ var sorts = map[string]query.Sort{
 	"oldest":   {Key: "l.published_at", Type: "timestamptz"},
 	"title":    {Key: "lower(l.title)", Type: "text"},
 	"shortest": {Key: "l.estimated_minutes", Type: "int"},
+	"longest":  {Key: "l.estimated_minutes", Type: "int", Desc: true},
+	"popular":  {Key: "l.starts_count", Type: "int", Desc: true},
 }
 
 var mySorts = map[string]query.Sort{"recent": {Key: "l.updated_at", Type: "timestamptz", Desc: true}}
 
-type filter struct{ category, difficulty, search string }
+type filter struct {
+	category, difficulty, search string
+	minutes                      int // at most, 0 is any
+}
 
 func (r repo) labs(ctx context.Context) *gorm.DB {
 	return r.db.WithContext(ctx).Table("labs l").Joins("JOIN categories c ON c.id = l.category_id")
@@ -53,6 +59,9 @@ func (r repo) catalog(ctx context.Context, f filter, l query.List) (query.Page[C
 	}
 	if f.difficulty != "" {
 		db = db.Where("l.difficulty = ?", f.difficulty)
+	}
+	if f.minutes != 0 {
+		db = db.Where("l.estimated_minutes <= ?", f.minutes)
 	}
 	if f.search != "" {
 		// whole words anywhere, a piece of the title, or a title close enough (typos)

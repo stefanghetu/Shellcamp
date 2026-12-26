@@ -24,7 +24,8 @@ func TestCatalog(t *testing.T) {
 			('aaa', 'Processes', 'All about ps', 1, 1, 'beginner', 30, 'published', '2026-01-01'),
 			('bbb', 'Signals', 'Kill things', 1, 1, 'advanced', 10, 'published', '2026-01-02'),
 			('ccc', 'pipes 100%', '', 2, 1, 'beginner', 10, 'published', '2026-01-02'),
-			('ddd', 'Draft', '', 1, 1, 'beginner', 5, 'draft', NULL)`).Error; err != nil {
+			('ddd', 'Draft', '', 1, 1, 'beginner', 5, 'draft', NULL);
+		UPDATE labs SET starts_count = 7 WHERE slug = 'aaa'`).Error; err != nil {
 		t.Fatal(err)
 	}
 	r := gin.New()
@@ -45,6 +46,9 @@ func TestCatalog(t *testing.T) {
 		"sort=oldest":                       "aaa bbb ccc",
 		"sort=title":                        "ccc aaa bbb",
 		"sort=shortest":                     "bbb ccc aaa",
+		"sort=longest":                      "aaa ccc bbb",
+		"sort=popular":                      "aaa ccc bbb",
+		"minutes=10":                        "ccc bbb",
 		"category=basics":                   "bbb aaa",
 		"category=nope":                     "",
 		"difficulty=beginner":               "ccc aaa",
@@ -76,7 +80,7 @@ func TestCatalog(t *testing.T) {
 	next := *get(url.Values{"limit": {"1"}}, 200).NextCursor
 	edited := base64.RawURLEncoding.EncodeToString([]byte(`{"s":"newest","k":"x","i":1}`))
 	for _, q := range []url.Values{
-		{"limit": {"0"}}, {"limit": {"51"}}, {"sort": {"id; DROP TABLE labs"}}, {"cursor": {"!"}}, {"cursor": {"bnVsbA"}},
+		{"limit": {"0"}}, {"minutes": {"x"}}, {"limit": {"51"}}, {"sort": {"id; DROP TABLE labs"}}, {"cursor": {"!"}}, {"cursor": {"bnVsbA"}},
 		{"cursor": {edited}}, {"cursor": {next}, "sort": {"title"}}, {"q": {"\x00"}}, {"q": {"\xff"}},
 	} {
 		get(q, 400)

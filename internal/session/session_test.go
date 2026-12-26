@@ -216,6 +216,10 @@ func TestStart(t *testing.T) {
 	if again := w.call(200, bob, "POST", "/labs/1/sessions"); again.ID != r.ID {
 		t.Fatalf("again = %s, want %s", again.ID, r.ID)
 	}
+	var starts int
+	if w.s.repo.db.Raw("SELECT starts_count FROM labs WHERE id = 1").Scan(&starts); starts != 1 {
+		t.Fatalf("starts = %d after one start and one click more", starts)
+	}
 	if e := w.call(409, bob, "POST", "/labs/2/sessions"); e.SessionID != r.ID {
 		t.Fatalf("another lab: %+v", e)
 	}
