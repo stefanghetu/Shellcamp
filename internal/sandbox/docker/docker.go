@@ -16,19 +16,14 @@ import (
 
 const label = "shellcamp.session"
 
-type Driver struct {
-	c       *client.Client
-	network string
-}
+type Driver struct{ c *client.Client }
 
-// New takes the docker network sandboxes join: "none" isolates them,
-// "bridge" gives them docker's NAT and DNS.
-func New(network string) (*Driver, error) {
+func New() (*Driver, error) {
 	c, err := client.New(client.FromEnv)
 	if err != nil {
 		return nil, err
 	}
-	return &Driver{c: c, network: network}, nil
+	return &Driver{c}, nil
 }
 
 func name(id string) string { return "shellcamp-s-" + id }
@@ -36,7 +31,7 @@ func name(id string) string { return "shellcamp-s-" + id }
 func (d *Driver) Create(ctx context.Context, s sandbox.Spec) error {
 	mem := int64(s.Limits.MemoryMB) << 20
 	hc := &container.HostConfig{
-		NetworkMode: container.NetworkMode(d.network),
+		NetworkMode: "none",
 		Init:        new(true), // reaps orphans, sleep would leave zombies
 		SecurityOpt: []string{"no-new-privileges"},
 		Resources: container.Resources{

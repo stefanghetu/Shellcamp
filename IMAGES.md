@@ -4,7 +4,7 @@ An image is the filesystem a lab starts from. Each has a Dockerfile in `images/`
 
 | Image | On top of | For |
 |---|---|---|
-| `alpine:latest` | | tests and `sandboxctl bench` |
+| `alpine:latest` | | tests |
 | `ubuntu-base:24.04` | | most labs: Ubuntu with less, nano, vim and file |
 | `ubuntu-syslab:24.04` | `ubuntu-base:24.04` | system labs: also strace, and the syslab profile because of its name |
 

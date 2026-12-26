@@ -92,9 +92,6 @@ func (s Session) usable() error {
 type Service struct {
 	// Image replaces every lab's image when set, for development.
 	Image string
-	// Profile applies to all sessions when set, for development.
-	// shortcut: else images named *-syslab get syslab, and limits are fixed; read both from the images table.
-	Profile pb.Profile
 
 	repo   repo
 	daemon pb.SandboxServiceClient
@@ -153,7 +150,8 @@ func (s *Service) launch(ctx context.Context, sess Session) error {
 	if err != nil {
 		return err // reconcile finishes it
 	}
-	profile := s.Profile
+	// shortcut: images named *-syslab get syslab, and limits are fixed; read both from the images table.
+	profile := pb.Profile_PROFILE_DEFAULT
 	if name, _, _ := strings.Cut(images[0], ":"); strings.HasSuffix(name, "-syslab") {
 		profile = pb.Profile_PROFILE_SYSLAB
 	}

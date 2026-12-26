@@ -32,8 +32,7 @@ const usage = `usage: sandboxctl [-socket path] <command>
   check <id> '<json>'   e.g. '{"checks":[{"portListening":{"port":80}}]}'
   stats <id>
   ls
-  rm <id>
-  bench [-n 30] [-cycles 0]`
+  rm <id>`
 
 const detachKey = 0x1d // Ctrl-]
 
@@ -70,12 +69,6 @@ func run(c pb.SandboxServiceClient, cmd string, args []string) error {
 	fs := flag.NewFlagSet(cmd, flag.ExitOnError)
 	if cmd == "ls" {
 		return show(c.List(ctx, &pb.ListRequest{}))
-	}
-	if cmd == "bench" {
-		n := fs.Int("n", 30, "concurrent starts")
-		cycles := fs.Int("cycles", 0, "sequential create/attach/destroy cycles")
-		fs.Parse(args)
-		return bench(ctx, c, *n, *cycles)
 	}
 	image := fs.String("image", "alpine", "create: image")
 	mem := fs.Uint("mem", 256, "create: memory in MB")

@@ -107,7 +107,7 @@ func TestLabs(t *testing.T) {
 	var err error
 	switch os.Getenv("SHELLCAMP_LABS") {
 	case "docker":
-		d, err = docker.New("none")
+		d, err = docker.New()
 	case "native":
 		state, _ := os.MkdirTemp("", "shellcamp-labs")
 		t.Cleanup(func() { os.Remove(state) })
