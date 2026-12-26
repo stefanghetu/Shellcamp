@@ -34,16 +34,6 @@ With `-db <url>` it also adds the image to the `images` table, so labs can use i
 
 `verify` computes the digest again, for the image and the ones below it. It covers names, modes, owners and contents, not times. It fails if anything in the rootfs changed since the build.
 
-## A server with the old stand-ins
-
-Servers installed before these images have plain Ubuntu ones under the same names. `deploy/images.sh` skips what is there, so replace both by hand, once. This ends the open sessions:
-
-```
-sudo systemctl stop shellcampd
-sudo bin/sandboxctl image build -force images/ubuntu-base images/ubuntu-syslab
-sudo systemctl start shellcampd
-```
-
 ## Layers
 
 `base` in `image.json` and `FROM` in the Dockerfile must name the same image, and the base is built first. The rootfs of a layer is complete, not only the difference, so it takes its full size on disk. The native driver can also stack differences, see the README, but `build` doesn't make them.

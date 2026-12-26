@@ -8,7 +8,6 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/ursus161/shellcamp/internal/apperr"
-	"github.com/ursus161/shellcamp/internal/policy"
 	"github.com/ursus161/shellcamp/internal/query"
 )
 
@@ -23,14 +22,13 @@ type Card struct {
 	Difficulty       string     `json:"difficulty"`
 	EstimatedMinutes int        `json:"estimated_minutes"`
 	Status           string     `json:"status"`
-	Visibility       string     `json:"visibility"`
 	StartsCount      int        `json:"starts_count"`
 	PublishedAt      *time.Time `json:"published_at"`
 	CategorySlug     string     `json:"category_slug"`
 	CategoryName     string     `json:"category_name"`
 }
 
-const cardColumns = `l.id, l.slug, l.title, l.summary, l.difficulty, l.estimated_minutes, l.status, l.visibility, l.starts_count, l.published_at,
+const cardColumns = `l.id, l.slug, l.title, l.summary, l.difficulty, l.estimated_minutes, l.status, l.starts_count, l.published_at,
 	c.slug AS category_slug, c.name AS category_name`
 
 // sorts of the catalog, each one has its index
@@ -55,7 +53,7 @@ func (r repo) labs(ctx context.Context) *gorm.DB {
 }
 
 func (r repo) catalog(ctx context.Context, f filter, l query.List) (query.Page[Card], error) {
-	db := r.labs(ctx).Where("l.status = 'published' AND l.visibility = 'public'")
+	db := r.labs(ctx).Where("l.status = 'published'")
 	if f.category != "" {
 		db = db.Where("c.slug = ?", f.category)
 	}
@@ -82,7 +80,7 @@ type Category struct {
 
 func (r repo) categories(ctx context.Context) ([]Category, error) {
 	out := []Category{}
-	err := r.db.WithContext(ctx).Table("categories c").Joins("LEFT JOIN labs l ON l.category_id = c.id AND l.status = 'published' AND l.visibility = 'public'").
+	err := r.db.WithContext(ctx).Table("categories c").Joins("LEFT JOIN labs l ON l.category_id = c.id AND l.status = 'published'").
 		Select("c.slug, c.name, count(l.id) AS labs").Group("c.id").Order("c.sort_order, c.name").Scan(&out).Error
 	return out, err
 }
@@ -123,13 +121,6 @@ func (r repo) lab(ctx context.Context, id, userID int64) (l Lab, err error) {
 	return l, err
 }
 
-// canOpen is about private labs, the status is checked by the caller
-func (r repo) canOpen(ctx context.Context, a policy.Actor, id int64) (bool, error) {
-	var n int64
-	err := r.db.WithContext(ctx).Table("labs l").Where("l.id = ?", id).Where(policy.CanOpenLab, a.Args()).Count(&n).Error
-	return n == 1, err
-}
-
 func (r repo) mine(ctx context.Context, userID int64, l query.List) (query.Page[Card], error) {
 	return query.Fetch[Card](r.labs(ctx).Where("l.author_id = ?", userID), l, "l.id", cardColumns)
 }
@@ -143,7 +134,7 @@ func (r repo) save(ctx context.Context, id, authorID int64, in Input) (int64, er
 		}
 		cols := map[string]any{
 			"slug": in.Slug, "title": in.Title, "summary": in.Summary, "description": in.Description, "category_id": category,
-			"image_id": in.ImageID, "difficulty": in.Difficulty, "estimated_minutes": in.EstimatedMinutes, "visibility": in.Visibility, "updated_at": time.Now(),
+			"image_id": in.ImageID, "difficulty": in.Difficulty, "estimated_minutes": in.EstimatedMinutes, "updated_at": time.Now(),
 		}
 		if id == 0 {
 			err := tx.Raw(`INSERT INTO labs (slug, title, category_id, image_id, author_id) VALUES (?, ?, ?, ?, ?) RETURNING id`,

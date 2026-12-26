@@ -21,7 +21,7 @@ const about = "Log in, then send the access token as `Authorization: Bearer <tok
 	"with `limit` and `sort`. `GET /labs` also takes `q`, `category`, `difficulty` and `minutes`, the admin lists `q`."
 
 const labBody = `{"slug": "links", "title": "Links", "summary": "", "description": "", "category": "files", "image_id": 1, "difficulty": "beginner",
-	"estimated_minutes": 15, "visibility": "public", "steps": [{"title": "Make a file", "instructions": "", "hint": "", "check_spec": {"checks": [{"fileExists": {"path": "/root/a"}}]}}]}`
+	"estimated_minutes": 15, "steps": [{"title": "Make a file", "instructions": "", "hint": "", "check_spec": {"checks": [{"fileExists": {"path": "/root/a"}}]}}]}`
 
 const classBody = `{"name": "Operating Systems", "description": "", "join_mode": "request"}`
 
