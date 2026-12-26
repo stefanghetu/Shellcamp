@@ -5,9 +5,9 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/tmp}
 
-image() { docker image inspect "$1" >/dev/null 2>&1 || docker build -t "$1" - <<<"$2"; } # <name:version> <dockerfile>
-image ubuntu-base:24.04 'FROM ubuntu:24.04'
-image ubuntu-syslab:24.04 $'FROM ubuntu-base:24.04\nRUN apt-get update -q && apt-get install -yq strace'
+for i in ubuntu-base ubuntu-syslab; do # in this order, the second is on top of the first
+  docker image inspect $i:24.04 >/dev/null 2>&1 || docker build -t $i:24.04 images/$i
+done
 
 make build db-up
 until docker exec shellcamp-db pg_isready -qh localhost; do sleep 1; done

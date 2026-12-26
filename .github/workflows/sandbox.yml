@@ -23,7 +23,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
-      - run: sudo apt-get update -q && sudo apt-get install -y uidmap && sudo deploy/images.sh
+      - run: sudo apt-get update -q && sudo apt-get install -y uidmap && make build && sudo deploy/images.sh && sudo bin/sandboxctl image verify
       - run: go vet ./... && go test ./...
       - name: native driver as root
         run: |
@@ -31,7 +31,6 @@ jobs:
           sudo ./native.test -test.run TestNative -test.v
       - name: every lab solved, from the browser's side down to a native sandbox
         run: |
-          make build
           go test -c -o internal/session/session.test ./internal/session
           cd internal/session && sudo TEST_DB_URL="$TEST_DB_URL" SHELLCAMP_LABS=native ./session.test -test.run TestLabs -test.v
 
