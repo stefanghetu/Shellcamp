@@ -76,16 +76,11 @@ Sessions last 1 h, extended by 15 min twice at most, and end after 15 min withou
 
 ### Native driver
 
-Needs root. Images live under `-images` (default `/var/lib/shellcamp/images`), each unpacked in `<name>/<version>/rootfs`, owned by uid 100000 (root inside; host 100000-165535 maps to 0-65535). A lab gets the image `slug:version` of its `images` row, stacked on the chain of `base_image_id`; a layer can be a full rootfs or only the difference, as an overlayfs upper directory leaves it. A slug ending in `-syslab` runs with the syslab profile. The docker driver takes the same names as tags, with the base inside. Make `alpine` from Docker (util-linux >= 2.39 and the `uidmap` package):
+Needs root. Images live under `-images` (default `/var/lib/shellcamp/images`), each unpacked in `<name>/<version>/rootfs`, owned by uid 100000 (root inside; host 100000-165535 maps to 0-65535). A lab gets the image `slug:version` of its `images` row, stacked on the chain of `base_image_id`; a layer can be a full rootfs or only the difference, as an overlayfs upper directory leaves it. A slug ending in `-syslab` runs with the syslab profile. The docker driver takes the same names as tags, with the base inside. Build them from `images/` with `sandboxctl image build` (util-linux >= 2.39 and the `uidmap` package), see [IMAGES.md](IMAGES.md):
 
 ```
-sudo apt-get install -y uidmap
-grep -q '^root:100000:65536$' /etc/subuid || echo root:100000:65536 | sudo tee -a /etc/subuid /etc/subgid
-sudo install -d -o 100000 -g 100000 /var/lib/shellcamp/images/alpine/latest/rootfs
-c=$(docker create alpine)
-docker export $c | sudo unshare --map-users=0:100000:65536 --map-groups=0:100000:65536 \
-  --setuid 0 --setgid 0 tar -x --exclude='dev/*' -C /var/lib/shellcamp/images/alpine/latest/rootfs
-docker rm $c
+make build
+sudo deploy/images.sh
 ```
 
 Run it in a private mount namespace (`PrivateMounts=yes` under systemd) with `shellcamp-init` next to `shellcampd`:
