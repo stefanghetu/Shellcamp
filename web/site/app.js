@@ -6,6 +6,7 @@ const get = path => call('GET', path);
 const link = (href, text, className = '') => el('a', {href, className}, text);
 const dim = text => el('p', {className: 'dim'}, text);
 const date = s => new Date(s).toLocaleDateString(undefined, {dateStyle: 'medium'});
+const localNow = () => new Date(Date.now() - new Date().getTimezoneOffset() * 6e4).toISOString().slice(0, 16);
 const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
 let toastTimer;
@@ -126,13 +127,13 @@ const views = {
     return [
       el('h1', {}, l.title),
       el('p', {className: 'meta'}, l.category_name, el('span', {}, l.difficulty), el('span', {}, `about ${l.estimated_minutes} min`),
-        l.author ? el('span', {}, 'by ', link('#/users/' + l.author, l.author)) : '', l.status === 'published' ? '' : el('span', {className: 'bad'}, l.status)),
+        l.author ? el('span', {}, 'by ', link('#/users/' + l.author, l.author)) : '', l.status === 'published' ? '' : el('span', {className: 'bad'}, l.locked ? 'archived by an admin' : l.status)),
       md(l.description || l.summary),
       el('div', {className: 'row'},
         !me ? link('#/login?next=' + encodeURIComponent('/#/labs/' + l.id), 'Log in to start', 'main')
           : l.status !== 'archived' && l.steps.length ? link('/play?lab=' + l.id, 'Start the lab', 'main') : '',
         l.can_edit ? link('#/edit/' + l.id, 'Edit') : '',
-        l.can_edit && l.status !== 'published' ? act('Publish', () => call('POST', `/labs/${l.id}/publish`)) : '',
+        l.can_edit && l.status !== 'published' && (!l.locked || me.role === 'admin') ? act('Publish', () => call('POST', `/labs/${l.id}/publish`)) : '',
         l.can_edit && l.status === 'published' ? act('Archive', () => call('POST', `/labs/${l.id}/archive`)) : '',
         l.can_edit && l.status === 'draft' ? button('Delete', async () => {
           if (!confirm('Delete this draft?')) return;
@@ -197,6 +198,7 @@ const views = {
         await show();
       },
         field('Email', el('input', {name: 'email', type: 'email', value: u.email, required: true})),
+        field('Current password, only to change the email', el('input', {name: 'password', type: 'password', autocomplete: 'current-password'})),
         field('Display name', el('input', {name: 'display_name', value: u.display_name, maxLength: 60})),
         field('About you', el('textarea', {name: 'bio', value: u.bio, maxLength: 1000})),
         field('Avatar, an https link', el('input', {name: 'avatar_url', type: 'url', value: u.avatar_url ?? ''})),
@@ -212,7 +214,7 @@ const views = {
         field('Current password', el('input', {name: 'old', type: 'password', autocomplete: 'current-password', required: true})),
         newPassword('new', 'New password, with a letter and a digit')),
       ...(u.role === 'admin' ? [] : [el('h2', {}, 'Delete account'),
-        dim('Your progress and classes go with it. The labs you wrote stay, without your name.'),
+        dim('Your progress goes with it. The labs you wrote stay, without your name. Delete your classes first.'),
         form({className: 'narrow'}, 'Delete my account', async v => {
           if (!confirm('Delete your account for good?')) return;
           await call('DELETE', '/me', v);
@@ -277,7 +279,7 @@ const views = {
         if (!ids.has(v.lab)) throw new Error('Pick a lab from the list.');
         await call('PUT', `${base}/labs/${ids.get(v.lab)}`, {due_at: v.due ? new Date(v.due).toISOString() : null});
         await show();
-      }, field('Lab', search), found, field('Due, optional', el('input', {name: 'due', type: 'datetime-local'}))),
+      }, field('Lab', search), found, field('Due, optional', el('input', {name: 'due', type: 'datetime-local', min: localNow()}))),
 
       el('h2', {}, 'Progress'),
       students.length && labs.length ? table(['Student', ...labs.map(l => l.title)], students.map(m => [link('#/users/' + m.username, m.username),
@@ -314,6 +316,7 @@ const views = {
       return a;
     }), link('/live', 'live sessions'));
     const set = (text, path, body) => act(text, () => call('PATCH', path, body));
+    const del = (path, name) => act('Delete', () => confirm(`Delete ${name} for good, with everything in it?`) && call('DELETE', path));
     const search = () => {
       const i = el('input', {name: 'q', type: 'search', placeholder: 'Search', ariaLabel: 'Search', value: q.get('q') ?? ''});
       return el('form', {onsubmit: e => { e.preventDefault(); location.hash = `#/admin/${tab}?q=` + encodeURIComponent(i.value); }}, i);
@@ -330,14 +333,16 @@ const views = {
         link('#/users/' + u.username, u.username), u.email, date(u.created_at), u.banned_at ? el('span', {className: 'bad'}, 'banned') : u.role,
         u.id === me.id ? '' : el('div', {className: 'row'},
           set(u.role === 'admin' ? 'Make member' : 'Make admin', '/admin/users/' + u.id, {role: u.role === 'admin' ? 'member' : 'admin'}),
-          set(u.banned_at ? 'Unban' : 'Ban', '/admin/users/' + u.id, {banned: !u.banned_at}))])],
+          set(u.banned_at ? 'Unban' : 'Ban', '/admin/users/' + u.id, {banned: !u.banned_at}), del('/admin/users/' + u.id, u.username))])],
       labs: async () => [search(), ...await list('/admin/labs?' + query, ['Lab', 'Author', 'Changed', 'Status', ''], l => [
         link('#/labs/' + l.id, l.title), l.author, date(l.updated_at), l.status,
-        l.status === 'draft' ? '' : set(l.status === 'archived' ? 'Publish' : 'Archive', '/admin/labs/' + l.id, {status: l.status === 'archived' ? 'published' : 'archived'})])],
+        el('div', {className: 'row'}, l.status === 'draft' ? '' : set(l.status === 'archived' ? 'Publish' : 'Archive', '/admin/labs/' + l.id, {status: l.status === 'archived' ? 'published' : 'archived'}),
+          del('/admin/labs/' + l.id, l.title))])],
       images: async () => [table(['Image', 'On top of', 'Labs', 'Status', ''], (await get('/admin/images')).items.map(i => [
         `${i.slug}:${i.version}`, i.base, i.labs, i.status,
-        set(i.status === 'ready' ? 'Deprecate' : 'Mark ready', '/admin/images/' + i.id, {status: i.status === 'ready' ? 'deprecated' : 'ready'})]))],
-      categories: async () => [table(['Category', 'Slug', 'Labs'], (await get('/categories')).items.map(c => [c.name, c.slug, c.labs])), el('p'),
+        el('div', {className: 'row'}, set(i.status === 'ready' ? 'Deprecate' : 'Mark ready', '/admin/images/' + i.id, {status: i.status === 'ready' ? 'deprecated' : 'ready'}),
+          del('/admin/images/' + i.id, i.slug))]))],
+      categories: async () => [table(['Category', 'Slug', 'Labs', ''], (await get('/categories')).items.map(c => [c.name, c.slug, c.labs, del('/admin/categories/' + c.id, c.name)])), el('p'),
         form({className: 'narrow'}, 'Add', async v => { await call('POST', '/admin/categories', v); await show(); },
           field('Name', el('input', {name: 'name', required: true})), field('Slug', el('input', {name: 'slug', required: true, pattern: '[a-z0-9\\-]{2,40}'})))],
       audit: () => list('/admin/audit', ['When', 'Who', 'What', 'On', ''], a => [

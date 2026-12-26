@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/crypto/bcrypt"
@@ -96,6 +97,7 @@ func (s *Service) me(ctx context.Context, a policy.Actor) (Me, error) {
 // Changes are nil when not sent
 type Changes struct {
 	Email       *string `json:"email"`
+	Password    string  `json:"password"` // the current one, to change the email
 	DisplayName *string `json:"display_name"`
 	Bio         *string `json:"bio"`
 	AvatarURL   *string `json:"avatar_url"` // "" removes it
@@ -109,16 +111,23 @@ func (s *Service) update(ctx context.Context, a policy.Actor, ch Changes) (Me, e
 		if err != nil {
 			return Me{}, err
 		}
+		old, err := s.repo.find(ctx, "id = ?", a.ID)
+		if err == nil && email != old.Email {
+			err = s.confirm(ctx, a, ch.Password)
+		}
+		if err != nil {
+			return Me{}, err
+		}
 		set["email"] = email
 	}
 	if v := ch.DisplayName; v != nil {
-		if len(*v) > 60 {
+		if utf8.RuneCountInString(*v) > 60 {
 			return Me{}, apperr.BadRequest("the display name is too long")
 		}
 		set["display_name"] = strings.TrimSpace(*v)
 	}
 	if v := ch.Bio; v != nil {
-		if len(*v) > 1000 {
+		if utf8.RuneCountInString(*v) > 1000 {
 			return Me{}, apperr.BadRequest("the bio is too long")
 		}
 		set["bio"] = *v
@@ -165,7 +174,11 @@ func (s *Service) delete(ctx context.Context, a policy.Actor, password string) e
 	if err := s.confirm(ctx, a, password); err != nil {
 		return err
 	}
-	return s.repo.db.WithContext(ctx).Exec("DELETE FROM users WHERE id = ?", a.ID).Error
+	err := s.repo.db.WithContext(ctx).Exec("DELETE FROM users WHERE id = ?", a.ID).Error
+	if apperr.Violates(err, "classrooms_owner_id_fkey") {
+		err = apperr.Conflict("delete your classes first")
+	}
+	return err
 }
 
 // password also logs out all devices

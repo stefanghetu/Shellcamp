@@ -75,6 +75,7 @@ func (r repo) catalog(ctx context.Context, f filter, l query.List) (query.Page[C
 
 // Category also counts its published labs
 type Category struct {
+	ID   int64  `json:"id"`
 	Slug string `json:"slug"`
 	Name string `json:"name"`
 	Labs int64  `json:"labs"`
@@ -83,7 +84,7 @@ type Category struct {
 func (r repo) categories(ctx context.Context) ([]Category, error) {
 	out := []Category{}
 	err := r.db.WithContext(ctx).Table("categories c").Joins("LEFT JOIN labs l ON l.category_id = c.id AND l.status = 'published' AND l.visibility = 'public'").
-		Select("c.slug, c.name, count(l.id) AS labs").Group("c.id").Order("c.sort_order, c.name").Scan(&out).Error
+		Select("c.id, c.slug, c.name, count(l.id) AS labs").Group("c.id").Order("c.sort_order, c.name").Scan(&out).Error
 	return out, err
 }
 
@@ -108,13 +109,14 @@ type Lab struct {
 	AuthorID    *int64  `json:"-"`
 	Author      *string `json:"author"` // null when the account was deleted
 	CanEdit     bool    `json:"can_edit" gorm:"-"`
-	CanOpen     bool    `json:"-"` // if it is published
+	CanOpen     bool    `json:"-"`      // if it is published
+	Locked      bool    `json:"locked"` // archived by an admin
 	Steps       []Step  `json:"steps" gorm:"-"`
 }
 
 func (r repo) lab(ctx context.Context, a policy.Actor, id int64) (l Lab, err error) {
 	err = r.labs(ctx).Joins("LEFT JOIN users u ON u.id = l.author_id").
-		Select(cardColumns+", l.description, l.image_id, l.author_id, u.username AS author, "+policy.CanOpenLab+" AS can_open", a.Args()).Where("l.id = ?", id).Take(&l).Error
+		Select(cardColumns+", l.description, l.image_id, l.author_id, l.locked, u.username AS author, "+policy.CanOpenLab+" AS can_open", a.Args()).Where("l.id = ?", id).Take(&l).Error
 	if err != nil {
 		return l, apperr.Found(err, "lab")
 	}
@@ -186,8 +188,8 @@ func saveSteps(tx *gorm.DB, labID int64, steps []Step) error {
 	return nil
 }
 
-func (r repo) setStatus(ctx context.Context, id int64, status string) error {
-	cols := map[string]any{"status": status, "updated_at": time.Now()}
+func (r repo) setStatus(ctx context.Context, id int64, status string, locked bool) error {
+	cols := map[string]any{"status": status, "locked": locked, "updated_at": time.Now()}
 	if status == "published" {
 		cols["published_at"] = gorm.Expr("coalesce(published_at, now())") // back from the archive it keeps its place
 	}

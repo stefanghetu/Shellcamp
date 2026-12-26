@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 
@@ -32,7 +33,7 @@ func (s *Service) catalog(ctx context.Context, v url.Values) (query.Page[Card], 
 			return query.Page[Card]{}, apperr.BadRequest("minutes must be between 1 and 600")
 		}
 	}
-	if len(f.search) > 100 {
+	if utf8.RuneCountInString(f.search) > 100 {
 		return query.Page[Card]{}, apperr.BadRequest("the search is too long")
 	}
 	return s.repo.catalog(ctx, f, l)
@@ -96,9 +97,9 @@ func (in *Input) check() error {
 	switch {
 	case !slugFormat.MatchString(in.Slug):
 		return apperr.BadRequest("the slug must have 3 to 60 lowercase letters, digits or -")
-	case in.Title == "" || len(in.Title) > 120:
+	case in.Title == "" || utf8.RuneCountInString(in.Title) > 120:
 		return apperr.BadRequest("the title must have between 1 and 120 characters")
-	case len(in.Summary) > 300:
+	case utf8.RuneCountInString(in.Summary) > 300:
 		return apperr.BadRequest("the summary is too long")
 	case !slices.Contains([]string{"beginner", "intermediate", "advanced"}, in.Difficulty):
 		return apperr.BadRequest("the difficulty is beginner, intermediate or advanced")
@@ -177,7 +178,10 @@ func (s *Service) setStatus(ctx context.Context, a policy.Actor, id int64, statu
 	if status == "archived" && l.Status == "draft" {
 		return l, apperr.Conflict("a draft can be deleted, not archived")
 	}
-	if err := s.repo.setStatus(ctx, id, status); err != nil {
+	if status == "published" && l.Locked && !a.Admin {
+		return l, apperr.Forbidden("an admin archived this lab, only an admin can publish it again")
+	}
+	if err := s.repo.setStatus(ctx, id, status, status == "archived" && (a.Admin || l.Locked)); err != nil {
 		return l, err
 	}
 	return s.get(ctx, a, id)
