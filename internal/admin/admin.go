@@ -30,12 +30,12 @@ type entry struct {
 
 // change runs f and writes the log in one transaction
 func (s *Service) change(ctx context.Context, a policy.Actor, e entry, f func(tx *gorm.DB) error) error {
-	meta, err := json.Marshal(e.metadata)
-	if err != nil {
-		return err
-	}
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := f(tx); err != nil {
+			return err
+		}
+		meta, err := json.Marshal(e.metadata) // f may add to it
+		if err != nil {
 			return err
 		}
 		return tx.Exec("INSERT INTO audit_log (actor_id, action, target_type, target_id, metadata) VALUES (?, ?, ?, ?, ?::jsonb)",
@@ -103,6 +103,11 @@ func (s *Service) updateUser(ctx context.Context, a policy.Actor, id int64, ch u
 	}
 	set["updated_at"] = time.Now()
 	return s.change(ctx, a, entry{"user.update", "user", strconv.FormatInt(id, 10), meta}, func(tx *gorm.DB) error {
+		if ch.Banned != nil && *ch.Banned { // the next reconciliation stops the sandbox
+			if err := tx.Exec("UPDATE sessions SET state = 'stopped', ended_at = now() WHERE user_id = ? AND state IN ('starting', 'running')", id).Error; err != nil {
+				return err
+			}
+		}
 		return updateOne(tx, "users", id, set, "user")
 	})
 }
@@ -137,7 +142,7 @@ func (s *Service) updateLab(ctx context.Context, a policy.Actor, id int64, statu
 	}
 	return s.change(ctx, a, entry{"lab.update", "lab", strconv.FormatInt(id, 10), map[string]any{"status": status}}, func(tx *gorm.DB) error {
 		// drafts are not ours to publish
-		return updateOne(tx.Where("status <> 'draft'"), "labs", id, map[string]any{"status": status, "updated_at": time.Now()}, "lab")
+		return updateOne(tx.Where("status <> 'draft'"), "labs", id, map[string]any{"status": status, "locked": status == "archived", "updated_at": time.Now()}, "lab")
 	})
 }
 
@@ -181,6 +186,34 @@ func (s *Service) updateImage(ctx context.Context, a policy.Actor, id int64, sta
 	return s.change(ctx, a, entry{"image.update", "image", strconv.FormatInt(id, 10), map[string]any{"status": status}}, func(tx *gorm.DB) error {
 		return updateOne(tx, "images", id, map[string]any{"status": status, "updated_at": time.Now()}, "image")
 	})
+}
+
+// what an admin can delete: its table, and the column that names it in the log
+var deletable = map[string][2]string{"user": {"users", "username"}, "lab": {"labs", "slug"}, "category": {"categories", "slug"}, "image": {"images", "slug"}}
+
+func (s *Service) delete(ctx context.Context, a policy.Actor, what string, id int64) error {
+	if what == "user" && id == a.ID {
+		return apperr.Conflict("you can't delete your own account here") // there is always an admin left
+	}
+	t, meta := deletable[what], map[string]any{}
+	err := s.change(ctx, a, entry{what + ".delete", what, strconv.FormatInt(id, 10), meta}, func(tx *gorm.DB) error {
+		if what == "lab" { // open sandboxes are stopped by the next reconciliation
+			if err := tx.Exec("DELETE FROM sessions WHERE lab_id = ?", id).Error; err != nil {
+				return err
+			}
+		}
+		var name string
+		res := tx.Raw("DELETE FROM "+t[0]+" WHERE id = ? RETURNING "+t[1], id).Scan(&name)
+		if res.Error == nil && res.RowsAffected == 0 {
+			return apperr.NotFound(what)
+		}
+		meta["name"] = name
+		return res.Error
+	})
+	if apperr.InUse(err) {
+		return apperr.Conflict("this " + what + " is still used by labs, sessions or classes")
+	}
+	return err
 }
 
 type AuditEntry struct {
@@ -229,6 +262,11 @@ func (h *Handler) Register(g *gin.RouterGroup) {
 		return gin.H{"items": out}, err
 	}))
 	m.PATCH("/images/:id", status(h.s.updateImage))
+	for path, what := range map[string]string{"users": "user", "labs": "lab", "categories": "category", "images": "image"} {
+		m.DELETE("/"+path+"/:id", func(c *gin.Context) {
+			apperr.Answer(c, 204, nil, h.s.delete(c.Request.Context(), policy.From(c), what, apperr.ID(c, "id")))
+		})
+	}
 	m.GET("/audit", apperr.Do(200, func(c *gin.Context) (any, error) {
 		return h.s.audit(c.Request.Context(), c.Request.URL.Query())
 	}))
