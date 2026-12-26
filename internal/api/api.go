@@ -13,7 +13,7 @@ import (
 )
 
 // Handler serves the given hosts only, with the pages and /api/v1 routes.
-func Handler(hosts []string, pages map[string][]byte, register func(*gin.RouterGroup)) http.Handler {
+func Handler(hosts []string, pages map[string][]byte, register ...func(*gin.RouterGroup)) http.Handler {
 	r := gin.Default()
 	// blocks DNS rebinding, where a foreign page's Origin matches its Host.
 	r.Use(func(c *gin.Context) {
@@ -27,6 +27,9 @@ func Handler(hosts []string, pages map[string][]byte, register func(*gin.RouterG
 			c.Data(http.StatusOK, cmp.Or(mime.TypeByExtension(filepath.Ext(path)), "text/html; charset=utf-8"), file)
 		})
 	}
-	register(r.Group("/api/v1"))
+	v1 := r.Group("/api/v1")
+	for _, f := range register {
+		f(v1)
+	}
 	return r
 }
