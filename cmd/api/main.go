@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	"gorm.io/gorm"
 
 	"github.com/ursus161/shellcamp/internal/admin"
 	"github.com/ursus161/shellcamp/internal/api"
@@ -28,6 +29,7 @@ import (
 	"github.com/ursus161/shellcamp/internal/session"
 	"github.com/ursus161/shellcamp/internal/user"
 	pb "github.com/ursus161/shellcamp/proto/shellcamp"
+	"github.com/ursus161/shellcamp/web/docs"
 	"github.com/ursus161/shellcamp/web/player"
 	"github.com/ursus161/shellcamp/web/site"
 )
@@ -73,17 +75,23 @@ func main() {
 		sessions.Profile = pb.Profile_PROFILE_SYSLAB
 	}
 	go sessions.Run()
+	handler := routes(strings.Split(*hosts, ","), gdb, users, session.NewHandler(sessions, who))
+	log.Printf("listening on %s, daemon %s", *addr, *socket)
+	log.Fatal(http.ListenAndServe(*addr, handler))
+}
+
+// routes puts everything the api serves together
+func routes(hosts []string, gdb *gorm.DB, users *auth.Handler, sessions *session.Handler) http.Handler {
 	labs := lab.NewService(gdb)
 	pages := maps.Clone(player.Pages)
 	maps.Copy(pages, site.Pages)
-	handler := api.Handler(strings.Split(*hosts, ","), pages, users.Middleware,
+	maps.Copy(pages, docs.Pages)
+	return api.Handler(hosts, pages, users.Middleware,
 		users.Register,
-		session.NewHandler(sessions, who).Register,
+		sessions.Register,
 		lab.NewHandler(labs).Register,
 		landing.NewHandler(gdb, labs).Register,
 		user.NewHandler(user.NewService(gdb)).Register,
 		classroom.NewHandler(classroom.NewService(gdb)).Register,
 		admin.NewHandler(admin.NewService(gdb)).Register)
-	log.Printf("listening on %s, daemon %s", *addr, *socket)
-	log.Fatal(http.ListenAndServe(*addr, handler))
 }
