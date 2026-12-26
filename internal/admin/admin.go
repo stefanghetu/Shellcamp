@@ -163,8 +163,6 @@ type Image struct {
 	Description string  `json:"description"`
 	Base        *string `json:"base"`
 	Status      string  `json:"status"`
-	Digest      *string `json:"digest"`
-	SizeBytes   *int64  `json:"size_bytes"`
 	Labs        int64   `json:"labs"`
 }
 

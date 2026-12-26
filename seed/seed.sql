@@ -2,7 +2,7 @@
 --TestLabs solves every step in a real sandbox, add the solution there when you add a step
 BEGIN;
 
---'!' is not a real hash so nobody can log in as admin until it gets a password: bin/seed -admin-password
+--'!' is not a real hash so nobody can log in as admin until it gets a password, see README
 INSERT INTO users (username, email, password_hash, display_name, role)
 VALUES ('admin', 'admin@shellcamp.local', '!', 'Admin', 'admin')
 ON CONFLICT DO NOTHING;
