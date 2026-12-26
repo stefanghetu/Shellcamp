@@ -29,7 +29,7 @@ const classBody = `{"name": "Operating Systems", "description": "", "join_mode":
 var examples = map[string]string{
 	"POST /auth/register":                   `{"username": "ana", "email": "ana@example.com", "password": "secret123"}`,
 	"POST /auth/login":                      `{"login": "ana", "password": "secret123"}`,
-	"PATCH /me":                             `{"email": "ana@example.com", "display_name": "Ana", "bio": "", "avatar_url": "", "visibility": "private"}`,
+	"PATCH /me":                             `{"email": "ana@example.com", "password": "secret123", "display_name": "Ana", "bio": "", "avatar_url": "", "visibility": "private"}`,
 	"PUT /me/password":                      `{"old": "secret123", "new": "secret456"}`,
 	"DELETE /me":                            `{"password": "secret123"}`,
 	"POST /labs":                            labBody,

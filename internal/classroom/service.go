@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"gorm.io/gorm"
 
@@ -25,9 +26,9 @@ type Input struct {
 func (in *Input) check() error {
 	in.Name = strings.TrimSpace(in.Name)
 	switch {
-	case in.Name == "" || len(in.Name) > 80:
+	case in.Name == "" || utf8.RuneCountInString(in.Name) > 80:
 		return apperr.BadRequest("the name must have between 1 and 80 characters")
-	case len(in.Description) > 1000:
+	case utf8.RuneCountInString(in.Description) > 1000:
 		return apperr.BadRequest("the description is too long")
 	case in.JoinMode != "open" && in.JoinMode != "request":
 		return apperr.BadRequest("join_mode is open or request")
@@ -206,6 +207,9 @@ func (s *Service) removeMember(ctx context.Context, a policy.Actor, id, userID i
 }
 
 func (s *Service) assign(ctx context.Context, a policy.Actor, id, labID int64, due *time.Time) error {
+	if due != nil && due.Before(time.Now()) {
+		return apperr.BadRequest("the due date must be in the future")
+	}
 	if _, err := s.taught(ctx, a, id); err != nil {
 		return err
 	}

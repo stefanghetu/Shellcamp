@@ -88,6 +88,11 @@ func TestEditor(t *testing.T) {
 	call(409, ana, "DELETE", path, "")
 	call(200, root, "POST", path+"/archive", "")
 	call(404, bob, "GET", path, "")
+	call(403, ana, "POST", path+"/publish", "") // an admin archived it
+	call(200, ana, "POST", path+"/archive", "")
+	call(403, ana, "POST", path+"/publish", "")
+	call(200, root, "POST", path+"/publish", "")
+	call(200, ana, "POST", path+"/archive", "")
 	if back := call(200, ana, "POST", path+"/publish", ""); !back.PublishedAt.Equal(*l.PublishedAt) {
 		t.Fatal("the publish date changed")
 	}

@@ -43,6 +43,12 @@ func Violates(err error, constraint string) bool {
 	return errors.As(err, &pg) && pg.ConstraintName == constraint
 }
 
+// InUse tells if err is a row that others still point to
+func InUse(err error) bool {
+	var pg *pgconn.PgError
+	return errors.As(err, &pg) && pg.Code == "23503"
+}
+
 // Answer sends body, or err if there is one
 func Answer(c *gin.Context, code int, body any, err error) {
 	if err == nil {

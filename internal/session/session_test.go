@@ -288,6 +288,7 @@ func TestStartInterrupted(t *testing.T) {
 		go w.try(t.Context(), bob, "DELETE", "/sessions/"+id) // answers after the start is over
 		w.eventually("stopped while starting", func() bool { return state(bob, id) == stopped })
 	})
+	w.exec("DELETE FROM classrooms") // hers, or she can't go
 	interrupt(tess, func(string, func()) { w.exec("DELETE FROM users WHERE id = ?", tess) })
 	w.eventually("a stopped start takes its sandbox along", func() bool { return w.f.Has(id) })
 }

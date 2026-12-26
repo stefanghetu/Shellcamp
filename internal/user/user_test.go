@@ -1,6 +1,7 @@
 package user
 
 import (
+	"strings"
 	"testing"
 
 	"golang.org/x/crypto/bcrypt"
@@ -41,9 +42,14 @@ func TestProfile(t *testing.T) {
 		t.Fatalf("me = %+v", me)
 	}
 
-	c.Call(409, ana, "PATCH", "/me", `{"email": "R@x.com"}`)
+	c.Call(409, ana, "PATCH", "/me", `{"email": "R@x.com", "password": "old password"}`)
 	c.Call(400, ana, "PATCH", "/me", `{"email": "nope"}`)
-	c.Call(200, ana, "PATCH", "/me", `{"email": "Ana@New.com"}`, &me)
+	c.Call(403, ana, "PATCH", "/me", `{"email": "Ana@New.com"}`)
+	c.Call(200, ana, "PATCH", "/me", `{"email": "Ana@New.com", "password": "old password"}`, &me)
+	c.Call(200, ana, "PATCH", "/me", `{"email": "ana@new.com"}`) // the same one
+	c.Call(200, ana, "PATCH", "/me", `{"display_name": "`+strings.Repeat("ș", 60)+`"}`)
+	c.Call(400, ana, "PATCH", "/me", `{"display_name": "`+strings.Repeat("ș", 61)+`"}`)
+	c.Call(200, ana, "PATCH", "/me", `{"display_name": "Ana"}`)
 	if me.Email != "ana@new.com" {
 		t.Fatalf("email = %s", me.Email)
 	}
@@ -73,6 +79,9 @@ func TestProfile(t *testing.T) {
 
 	c.Call(409, root, "DELETE", "/me", `{"password": "x"}`)
 	c.Call(403, ana, "DELETE", "/me", `{"password": "old password"}`)
+	db.Exec("INSERT INTO classrooms (owner_id, name, join_code) VALUES (1, 'C', 'CODE')")
+	c.Call(409, ana, "DELETE", "/me", `{"password": "new password 1"}`)
+	db.Exec("DELETE FROM classrooms")
 	c.Call(204, ana, "DELETE", "/me", `{"password": "new password 1"}`)
 	c.Call(404, guest, "GET", "/users/ana", "")
 }
