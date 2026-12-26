@@ -134,7 +134,7 @@ func (s *Service) update(ctx context.Context, a policy.Actor, id int64, in Input
 	if err != nil {
 		return old, err
 	}
-	if old.Status == "published" && len(in.Steps) == 0 {
+	if old.Status != "draft" && len(in.Steps) == 0 {
 		return old, errNoSteps
 	}
 	return s.save(ctx, a, old, in)
@@ -172,11 +172,15 @@ func (s *Service) setStatus(ctx context.Context, a policy.Actor, id int64, statu
 	if status == "published" && len(l.Steps) == 0 {
 		return l, errNoSteps
 	}
-	if status == "archived" && l.Status == "draft" {
+	unapproved := l.Status == "draft" || l.Status == "pending"
+	if status == "archived" && unapproved {
 		return l, apperr.Conflict("a draft can be deleted, not archived")
 	}
 	if status == "published" && l.Locked && !a.Admin {
 		return l, apperr.Forbidden("an admin archived this lab, only an admin can publish it again")
+	}
+	if status == "published" && unapproved && !a.Admin {
+		status = "pending" // an admin has to approve it
 	}
 	if err := s.repo.setStatus(ctx, id, status, status == "archived" && (a.Admin || l.Locked)); err != nil {
 		return l, err
@@ -189,7 +193,7 @@ func (s *Service) delete(ctx context.Context, a policy.Actor, id int64) error {
 	if err != nil {
 		return err
 	}
-	if l.Status != "draft" {
+	if l.Status != "draft" && l.Status != "pending" {
 		return apperr.Conflict("only drafts can be deleted, archive it instead")
 	}
 	err = s.repo.delete(ctx, id)

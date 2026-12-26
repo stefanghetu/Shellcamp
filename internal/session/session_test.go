@@ -200,7 +200,8 @@ func TestStart(t *testing.T) {
 		t.Fatal("a refused start made a sandbox")
 	}
 	w.start(ann, draft)
-	w.start(root, draft)
+	w.exec("UPDATE labs SET status = 'pending' WHERE id = ?", draft)
+	w.start(root, draft) // to try it before approving
 
 	r := w.call(201, bob, "POST", "/labs/1/sessions")
 	if r.Location != "/api/v1/sessions/"+r.ID || r.State != "running" || r.LabSlug != "pub" || r.Username != "bob" || len(r.Steps) != 4 {

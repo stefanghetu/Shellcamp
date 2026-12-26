@@ -4,7 +4,7 @@ Interactive Linux labs in the browser. Pick a lab, get a real shell in an isolat
 
 ## Features
 
-- Labs with categories, search, filters and sorting; members write their own in an editor
+- Labs with categories, search, filters and sorting; members write their own in an editor, an admin approves them
 - A real Linux terminal per lab, ready in under a second, with steps verified on the state of the system
 - Progress per user, and profiles that are public or private
 - Classes: join requests, labs with a due date, the progress of each student, and their terminals live for the teacher
