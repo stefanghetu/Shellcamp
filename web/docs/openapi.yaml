@@ -1,0 +1,1093 @@
+openapi: 3.1.0
+info:
+  title: Shellcamp API
+  version: "1"
+  description: |
+    Log in, then send the access token as `Authorization: Bearer <token>`. It lives 15 minutes; `POST /auth/refresh` gives
+    another one, with the cookie set by the login. Errors are always `{"error": "..."}`, with a text made to be shown.
+
+    Lists with `next_cursor` are paged: send it back as `cursor`, with the same sort and filters. It is null on the last page.
+servers:
+  - url: /api/v1
+security:
+  - token: []
+tags:
+  - {name: auth, description: "Accounts and tokens"}
+  - {name: labs, description: "The catalog and the editor"}
+  - {name: sessions, description: "A lab somebody is working on, with its sandbox"}
+  - {name: users, description: "Profiles"}
+  - {name: classrooms, description: "Classes, their labs and members"}
+  - {name: admin, description: "For admins"}
+  - {name: landing, description: "The first page"}
+paths:
+  /auth/register:
+    post:
+      tags: [auth]
+      summary: Create an account and log in
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                username: {type: string}
+                email: {type: string}
+                password: {type: string}
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Login'}
+        '400': {$ref: '#/components/responses/400'}
+        '409': {$ref: '#/components/responses/409'}
+  /auth/login:
+    post:
+      tags: [auth]
+      summary: Log in
+      description: "`login` is the username or the email."
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                login: {type: string}
+                password: {type: string}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Login'}
+        '400': {$ref: '#/components/responses/400'}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+  /auth/refresh:
+    post:
+      tags: [auth]
+      summary: Trade the refresh cookie for new tokens
+      description: "Each refresh token works once. If an old one is used again, the user is logged out everywhere."
+      security: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Login'}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+  /auth/logout:
+    post:
+      tags: [auth]
+      summary: Forget the refresh token
+      security: []
+      responses:
+        '204': {description: Done}
+  /landing:
+    get:
+      tags: [landing]
+      summary: Numbers and newest labs, at most a minute old
+      security: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Landing'}
+  /labs:
+    get:
+      tags: [labs]
+      summary: The published labs
+      security: []
+      parameters:
+        - {name: q, in: query, schema: {type: string}}
+        - {name: category, in: query, schema: {type: string}}
+        - {name: difficulty, in: query, schema: {type: string, enum: [beginner, intermediate, advanced]}}
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/cursor'
+        - {name: sort, in: query, schema: {type: string, enum: [newest, oldest, title, shortest]}}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Card'}}
+                  next_cursor: {type: [string, 'null']}
+        '400': {$ref: '#/components/responses/400'}
+    post:
+      tags: [labs]
+      summary: Create a draft
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/LabInput'}
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Lab'}
+        '400': {$ref: '#/components/responses/400'}
+        '401': {$ref: '#/components/responses/401'}
+        '409': {$ref: '#/components/responses/409'}
+  /categories:
+    get:
+      tags: [labs]
+      summary: The categories and how many labs they have
+      security: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Category'}}
+  /labs/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer}}
+    get:
+      tags: [labs]
+      summary: One lab with its steps
+      security: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Lab'}
+        '404': {$ref: '#/components/responses/404'}
+    put:
+      tags: [labs]
+      summary: Replace a lab and its steps
+      description: "Steps keep their progress if they come with their id. Those left out are deleted."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/LabInput'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Lab'}
+        '400': {$ref: '#/components/responses/400'}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+        '404': {$ref: '#/components/responses/404'}
+        '409': {$ref: '#/components/responses/409'}
+    delete:
+      tags: [labs]
+      summary: Delete a draft
+      responses:
+        '204': {description: Done}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+        '404': {$ref: '#/components/responses/404'}
+        '409': {$ref: '#/components/responses/409'}
+  /images:
+    get:
+      tags: [labs]
+      summary: The images a lab can use
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Image'}}
+        '401': {$ref: '#/components/responses/401'}
+  /me/labs:
+    get:
+      tags: [labs]
+      summary: The caller's labs, drafts too
+      parameters:
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Card'}}
+                  next_cursor: {type: [string, 'null']}
+        '400': {$ref: '#/components/responses/400'}
+        '401': {$ref: '#/components/responses/401'}
+  /labs/{id}/publish:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer}}
+    post:
+      tags: [labs]
+      summary: Show it in the catalog
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Lab'}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+        '404': {$ref: '#/components/responses/404'}
+        '409': {$ref: '#/components/responses/409'}
+  /labs/{id}/archive:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer}}
+    post:
+      tags: [labs]
+      summary: Take it out of the catalog
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Lab'}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+        '404': {$ref: '#/components/responses/404'}
+        '409': {$ref: '#/components/responses/409'}
+  /labs/{id}/sessions:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer}}
+    post:
+      tags: [sessions]
+      summary: Start a lab
+      description: "A user has one session at a time. For the lab that is already open this returns it with 200, for another one it is a 409 with `session_id`."
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Session'}
+        '200': {description: It was already open, content: {application/json: {schema: {$ref: '#/components/schemas/Session'}}}}
+        '401': {$ref: '#/components/responses/401'}
+        '404': {$ref: '#/components/responses/404'}
+        '409': {$ref: '#/components/responses/409'}
+        '502': {$ref: '#/components/responses/502'}
+        '503': {$ref: '#/components/responses/503'}
+  /me/sessions:
+    get:
+      tags: [sessions]
+      summary: The caller's sessions, newest first
+      parameters:
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sessions: {type: array, items: {$ref: '#/components/schemas/Session'}}
+                  next_cursor: {type: [string, 'null']}
+        '400': {$ref: '#/components/responses/400'}
+        '401': {$ref: '#/components/responses/401'}
+  /sessions:
+    get:
+      tags: [sessions]
+      summary: The live sessions the caller can watch
+      description: "All of them for an admin, those of their students for a teacher."
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  sessions: {type: array, items: {$ref: '#/components/schemas/Session'}}
+                  admin: {type: boolean}
+        '401': {$ref: '#/components/responses/401'}
+  /sessions/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      tags: [sessions]
+      summary: One session with its steps
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Session'}
+        '401': {$ref: '#/components/responses/401'}
+        '404': {$ref: '#/components/responses/404'}
+    delete:
+      tags: [sessions]
+      summary: End it
+      responses:
+        '204': {description: Done}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+        '404': {$ref: '#/components/responses/404'}
+  /sessions/{id}/extend:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      tags: [sessions]
+      summary: 15 more minutes, twice at most
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Session'}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+        '404': {$ref: '#/components/responses/404'}
+        '409': {$ref: '#/components/responses/409'}
+  /sessions/{id}/steps/{stepId}/verify:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: stepId, in: path, required: true, schema: {type: integer}}
+    post:
+      tags: [sessions]
+      summary: Check a step
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Verdict'}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+        '404': {$ref: '#/components/responses/404'}
+        '409': {$ref: '#/components/responses/409'}
+        '429': {$ref: '#/components/responses/429'}
+        '502': {$ref: '#/components/responses/502'}
+  /sessions/{id}/ticket:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      tags: [sessions]
+      summary: A ticket for the terminal
+      description: "It works once, within 30 seconds. `ro` can only watch."
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  ticket: {type: string}
+                  mode: {type: string, enum: [rw, ro]}
+        '401': {$ref: '#/components/responses/401'}
+        '404': {$ref: '#/components/responses/404'}
+        '409': {$ref: '#/components/responses/409'}
+  /sessions/{id}/terminal:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      tags: [sessions]
+      summary: The terminal, a WebSocket
+      security: []
+      parameters:
+        - {name: ticket, in: query, required: true, schema: {type: string}}
+      responses:
+        '101': {description: Switching to WebSocket}
+        '401': {$ref: '#/components/responses/401'}
+  /users/{username}:
+    parameters:
+      - {name: username, in: path, required: true, schema: {type: string}}
+    get:
+      tags: [users]
+      summary: A profile
+      description: "A private one shows only the names to others."
+      security: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Profile'}
+        '404': {$ref: '#/components/responses/404'}
+  /me:
+    get:
+      tags: [users]
+      summary: The caller
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Me'}
+        '401': {$ref: '#/components/responses/401'}
+    patch:
+      tags: [users]
+      summary: Change the profile
+      description: "Only the fields that are sent change. An empty `avatar_url` removes it."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                display_name: {type: string}
+                bio: {type: string}
+                avatar_url: {type: string}
+                visibility: {type: string, enum: [public, private]}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Me'}
+        '400': {$ref: '#/components/responses/400'}
+        '401': {$ref: '#/components/responses/401'}
+  /me/password:
+    put:
+      tags: [users]
+      summary: Change the password
+      description: "Logs the user out everywhere."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                old: {type: string}
+                new: {type: string}
+      responses:
+        '204': {description: Done}
+        '400': {$ref: '#/components/responses/400'}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+  /me/classrooms:
+    get:
+      tags: [classrooms]
+      summary: The caller's classes
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Classroom'}}
+        '401': {$ref: '#/components/responses/401'}
+  /classrooms:
+    post:
+      tags: [classrooms]
+      summary: Create a class
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ClassroomInput'}
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Classroom'}
+        '400': {$ref: '#/components/responses/400'}
+        '401': {$ref: '#/components/responses/401'}
+  /classrooms/join:
+    post:
+      tags: [classrooms]
+      summary: Join with a code
+      description: "When the class accepts requests, the caller is `pending` until a teacher accepts."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                code: {type: string}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Classroom'}
+        '400': {$ref: '#/components/responses/400'}
+        '401': {$ref: '#/components/responses/401'}
+        '404': {$ref: '#/components/responses/404'}
+  /classrooms/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer}}
+    get:
+      tags: [classrooms]
+      summary: One class
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Classroom'}
+        '401': {$ref: '#/components/responses/401'}
+        '404': {$ref: '#/components/responses/404'}
+    put:
+      tags: [classrooms]
+      summary: Change it, for the owner
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/ClassroomInput'}
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Classroom'}
+        '400': {$ref: '#/components/responses/400'}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+        '404': {$ref: '#/components/responses/404'}
+    delete:
+      tags: [classrooms]
+      summary: Delete it, for the owner
+      responses:
+        '204': {description: Done}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+        '404': {$ref: '#/components/responses/404'}
+  /classrooms/{id}/code:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer}}
+    post:
+      tags: [classrooms]
+      summary: A new join code, the old one stops working
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/Classroom'}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+        '404': {$ref: '#/components/responses/404'}
+  /classrooms/{id}/scores:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer}}
+    get:
+      tags: [classrooms]
+      summary: Steps done by each student in each lab
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/Score'}}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+        '404': {$ref: '#/components/responses/404'}
+  /classrooms/{id}/members/{userId}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer}}
+      - {name: userId, in: path, required: true, schema: {type: integer}}
+    patch:
+      tags: [classrooms]
+      summary: Accept a member or change the role
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                accept: {type: boolean}
+                role: {type: string, enum: [teacher, student]}
+      responses:
+        '204': {description: Done}
+        '400': {$ref: '#/components/responses/400'}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+        '404': {$ref: '#/components/responses/404'}
+    delete:
+      tags: [classrooms]
+      summary: Remove a member, or leave
+      responses:
+        '204': {description: Done}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+        '404': {$ref: '#/components/responses/404'}
+  /classrooms/{id}/labs/{labId}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer}}
+      - {name: labId, in: path, required: true, schema: {type: integer}}
+    put:
+      tags: [classrooms]
+      summary: Give a lab, or change when it is due
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                due_at: {type: [string, 'null'], format: date-time}
+      responses:
+        '204': {description: Done}
+        '400': {$ref: '#/components/responses/400'}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+        '404': {$ref: '#/components/responses/404'}
+    delete:
+      tags: [classrooms]
+      summary: Take a lab back
+      responses:
+        '204': {description: Done}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+        '404': {$ref: '#/components/responses/404'}
+  /admin/users:
+    get:
+      tags: [admin]
+      summary: Users
+      parameters:
+        - {name: q, in: query, schema: {type: string}}
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/AdminUser'}}
+                  next_cursor: {type: [string, 'null']}
+        '400': {$ref: '#/components/responses/400'}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+  /admin/users/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer}}
+    patch:
+      tags: [admin]
+      summary: Change the role, ban or unban
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                role: {type: string, enum: [member, admin]}
+                banned: {type: boolean}
+      responses:
+        '204': {description: Done}
+        '400': {$ref: '#/components/responses/400'}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+        '404': {$ref: '#/components/responses/404'}
+        '409': {$ref: '#/components/responses/409'}
+  /admin/labs:
+    get:
+      tags: [admin]
+      summary: Labs with any status
+      parameters:
+        - {name: q, in: query, schema: {type: string}}
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/AdminLab'}}
+                  next_cursor: {type: [string, 'null']}
+        '400': {$ref: '#/components/responses/400'}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+  /admin/labs/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer}}
+    patch:
+      tags: [admin]
+      summary: Publish or archive a lab
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status: {type: string, enum: [published, archived]}
+      responses:
+        '204': {description: Done}
+        '400': {$ref: '#/components/responses/400'}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+        '404': {$ref: '#/components/responses/404'}
+  /admin/categories:
+    post:
+      tags: [admin]
+      summary: Add a category
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                slug: {type: string}
+                name: {type: string}
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  slug: {type: string}
+        '400': {$ref: '#/components/responses/400'}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+        '409': {$ref: '#/components/responses/409'}
+  /admin/images:
+    get:
+      tags: [admin]
+      summary: Images with any status
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/AdminImage'}}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+  /admin/images/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: integer}}
+    patch:
+      tags: [admin]
+      summary: Allow or stop new sessions on an image
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                status: {type: string, enum: [ready, deprecated]}
+      responses:
+        '204': {description: Done}
+        '400': {$ref: '#/components/responses/400'}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+        '404': {$ref: '#/components/responses/404'}
+  /admin/audit:
+    get:
+      tags: [admin]
+      summary: What admins did, newest first
+      parameters:
+        - $ref: '#/components/parameters/limit'
+        - $ref: '#/components/parameters/cursor'
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/AuditEntry'}}
+                  next_cursor: {type: [string, 'null']}
+        '400': {$ref: '#/components/responses/400'}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+components:
+  securitySchemes:
+    token: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    limit: {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 50, default: 20}}
+    cursor: {name: cursor, in: query, description: next_cursor of the page before, schema: {type: string}}
+  responses:
+    '400': {description: "Something in the request is wrong", content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    '401': {description: "Not logged in, or the token expired", content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    '403': {description: "Not allowed", content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    '404': {description: "Not found, or not the caller's to see", content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    '409': {description: "Clashes with something that is there", content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    '429': {description: "Too fast, wait a second", content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    '502': {description: "The sandbox did not answer", content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    '503': {description: "The sandboxes or the database are down, try again later", content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+  schemas:
+    Error:
+      type: object
+      properties:
+        error: {type: string}
+        session_id: {type: string, description: "on a 409 of a start: the session that is already open"}
+    Session:
+      type: object
+      properties:
+        id: {type: string}
+        user_id: {type: integer}
+        username: {type: string}
+        lab_id: {type: integer}
+        lab_slug: {type: string}
+        lab_title: {type: string}
+        state: {type: string}
+        started_at: {type: [string, 'null'], format: date-time}
+        expires_at: {type: string, format: date-time}
+        ended_at: {type: [string, 'null'], format: date-time}
+        created_at: {type: string, format: date-time}
+        steps: {type: array, items: {$ref: '#/components/schemas/SessionStep'}, description: "absent in lists"}
+    SessionStep:
+      type: object
+      properties:
+        id: {type: integer}
+        title: {type: string}
+        instructions: {type: string}
+        hint: {type: string}
+        completed: {type: boolean}
+    Verdict:
+      type: object
+      properties:
+        passed: {type: boolean}
+        results: {type: array, items: {$ref: '#/components/schemas/CheckResult'}}
+        lab_completed: {type: boolean}
+    CheckResult:
+      type: object
+      properties:
+        passed: {type: boolean}
+        message: {type: string}
+        untrusted: {type: boolean, description: "a script inside the sandbox checked it, root there can fake it"}
+    Login:
+      type: object
+      properties:
+        access_token: {type: string}
+        expires_in: {type: integer, description: "seconds"}
+        user: {$ref: '#/components/schemas/Account'}
+    Account:
+      type: object
+      properties:
+        id: {type: integer}
+        username: {type: string}
+        email: {type: string}
+        display_name: {type: string}
+        role: {type: string, enum: [member, admin]}
+    Card:
+      type: object
+      properties:
+        id: {type: integer}
+        slug: {type: string}
+        title: {type: string}
+        summary: {type: string}
+        difficulty: {type: string, enum: [beginner, intermediate, advanced]}
+        estimated_minutes: {type: integer}
+        status: {type: string, enum: [draft, published, archived]}
+        published_at: {type: [string, 'null'], format: date-time}
+        category_slug: {type: string}
+        category_name: {type: string}
+    Lab:
+      type: object
+      properties:
+        id: {type: integer}
+        slug: {type: string}
+        title: {type: string}
+        summary: {type: string}
+        description: {type: string}
+        difficulty: {type: string, enum: [beginner, intermediate, advanced]}
+        estimated_minutes: {type: integer}
+        status: {type: string, enum: [draft, published, archived]}
+        published_at: {type: [string, 'null'], format: date-time}
+        category_slug: {type: string}
+        category_name: {type: string}
+        image_id: {type: integer}
+        author: {type: [string, 'null'], description: "null when the account was deleted"}
+        can_edit: {type: boolean}
+        steps: {type: array, items: {$ref: '#/components/schemas/Step'}}
+    Step:
+      type: object
+      properties:
+        id: {type: integer}
+        title: {type: string}
+        instructions: {type: string}
+        hint: {type: string}
+        check_spec: {type: object, description: "only for who can edit the lab, it gives the answer away"}
+        completed: {type: boolean}
+    LabInput:
+      type: object
+      properties:
+        slug: {type: string}
+        title: {type: string}
+        summary: {type: string}
+        description: {type: string}
+        category: {type: string, description: "its slug"}
+        image_id: {type: integer}
+        difficulty: {type: string, enum: [beginner, intermediate, advanced]}
+        estimated_minutes: {type: integer}
+        steps: {type: array, items: {$ref: '#/components/schemas/StepInput'}}
+    StepInput:
+      type: object
+      properties:
+        id: {type: integer, description: "the id of a step that is kept, absent for a new one"}
+        title: {type: string}
+        instructions: {type: string}
+        hint: {type: string}
+        check_spec: {type: object, description: "a CheckRequest of proto/shellcamp/shellcamp.proto as JSON, e.g. {\"checks\": [{\"fileExists\": {\"path\": \"/root/a\"}}]}"}
+    Category:
+      type: object
+      properties:
+        slug: {type: string}
+        name: {type: string}
+        labs: {type: integer}
+    Image:
+      type: object
+      properties:
+        id: {type: integer}
+        slug: {type: string}
+        version: {type: string}
+        description: {type: string}
+    Profile:
+      type: object
+      properties:
+        username: {type: string}
+        display_name: {type: string}
+        visibility: {type: string, enum: [public, private]}
+        bio: {type: string}
+        avatar_url: {type: [string, 'null']}
+        role: {type: string, enum: [member, admin]}
+        created_at: {type: string, format: date-time}
+        progress: {type: array, items: {$ref: '#/components/schemas/Progress'}}
+    Progress:
+      type: object
+      properties:
+        lab_id: {type: integer}
+        title: {type: string}
+        done: {type: integer}
+        steps: {type: integer}
+        last_step_at: {type: string, format: date-time}
+        completed: {type: boolean}
+    Me:
+      type: object
+      properties:
+        id: {type: integer}
+        email: {type: string}
+        username: {type: string}
+        display_name: {type: string}
+        visibility: {type: string, enum: [public, private]}
+        bio: {type: string}
+        avatar_url: {type: [string, 'null']}
+        role: {type: string, enum: [member, admin]}
+        created_at: {type: string, format: date-time}
+        progress: {type: array, items: {$ref: '#/components/schemas/Progress'}}
+    Classroom:
+      type: object
+      properties:
+        id: {type: integer}
+        name: {type: string}
+        description: {type: string}
+        owner: {type: string}
+        role: {type: string, enum: [owner, teacher, student, pending]}
+        join_mode: {type: string, enum: [open, request]}
+        join_code: {type: string, description: "for teachers"}
+        students: {type: integer}
+        created_at: {type: string, format: date-time}
+        labs: {type: array, items: {$ref: '#/components/schemas/ClassLab'}}
+        members: {type: array, items: {$ref: '#/components/schemas/Member'}, description: "for teachers"}
+    ClassroomInput:
+      type: object
+      properties:
+        name: {type: string}
+        description: {type: string}
+        join_mode: {type: string, enum: [open, request]}
+    ClassLab:
+      type: object
+      properties:
+        lab_id: {type: integer}
+        title: {type: string}
+        status: {type: string, enum: [draft, published, archived]}
+        steps: {type: integer}
+        done: {type: integer, description: "steps the caller did"}
+        due_at: {type: [string, 'null'], format: date-time}
+        finished: {type: integer, description: "students who completed it"}
+    Member:
+      type: object
+      properties:
+        user_id: {type: integer}
+        username: {type: string}
+        display_name: {type: string}
+        role: {type: string, enum: [teacher, student]}
+        status: {type: string, enum: [pending, accepted]}
+        joined_at: {type: string, format: date-time}
+    Score:
+      type: object
+      properties:
+        user_id: {type: integer}
+        lab_id: {type: integer}
+        done: {type: integer}
+    Landing:
+      type: object
+      properties:
+        labs: {type: integer}
+        users: {type: integer}
+        steps_done: {type: integer}
+        newest_labs: {type: array, items: {$ref: '#/components/schemas/Card'}}
+    AdminUser:
+      type: object
+      properties:
+        id: {type: integer}
+        username: {type: string}
+        email: {type: string}
+        display_name: {type: string}
+        role: {type: string, enum: [member, admin]}
+        banned_at: {type: [string, 'null'], format: date-time}
+        created_at: {type: string, format: date-time}
+    AdminLab:
+      type: object
+      properties:
+        id: {type: integer}
+        slug: {type: string}
+        title: {type: string}
+        status: {type: string, enum: [draft, published, archived]}
+        author: {type: [string, 'null']}
+        updated_at: {type: string, format: date-time}
+    AdminImage:
+      type: object
+      properties:
+        id: {type: integer}
+        slug: {type: string}
+        version: {type: string}
+        description: {type: string}
+        base: {type: [string, 'null']}
+        status: {type: string}
+        digest: {type: [string, 'null']}
+        size_bytes: {type: [integer, 'null']}
+        labs: {type: integer}
+    AuditEntry:
+      type: object
+      properties:
+        id: {type: integer}
+        actor: {type: [string, 'null']}
+        action: {type: string}
+        target_type: {type: string}
+        target_id: {type: string}
+        metadata: {type: object}
+        created_at: {type: string, format: date-time}
