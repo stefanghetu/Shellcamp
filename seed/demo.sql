@@ -1,5 +1,5 @@
 --made-up data to try the app with: 200 users, 150 labs, 8 classrooms and some progress
---only for development, everybody has the same password (see cmd/seed)
+--only for development, everybody has the same password, shellcamp1
 BEGIN;
 SELECT setseed(0.42); --same data every time
 
@@ -35,6 +35,10 @@ SELECT l.id, n, 'Exercise ' || n, 'Create the file ~/exercise-' || n || '.txt.',
        jsonb_build_object('checks', jsonb_build_array(jsonb_build_object('fileExists', jsonb_build_object('path', '/root/exercise-' || n || '.txt'))))
 FROM labs l CROSS JOIN generate_series(1, 3) n
 WHERE l.slug LIKE 'practice-%' AND NOT EXISTS (SELECT 1 FROM lab_steps s WHERE s.lab_id = l.id AND s.step_number = n);
+
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+UPDATE users SET password_hash = h FROM (SELECT crypt('shellcamp1', gen_salt('bf', 12)) AS h) x
+WHERE password_hash = '!' AND (email LIKE '%@example.com' OR username = 'admin');
 
 --students do the first steps of a few labs, like in real life
 INSERT INTO step_completions (user_id, step_id, completed_at)

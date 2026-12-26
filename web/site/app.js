@@ -330,8 +330,8 @@ const views = {
       labs: async () => [search(), ...await list('/admin/labs?' + query, ['Lab', 'Author', 'Changed', 'Status', ''], l => [
         link('#/labs/' + l.id, l.title), l.author, date(l.updated_at), l.status,
         l.status === 'draft' ? '' : set(l.status === 'archived' ? 'Publish' : 'Archive', '/admin/labs/' + l.id, {status: l.status === 'archived' ? 'published' : 'archived'})])],
-      images: async () => [table(['Image', 'On top of', 'Size', 'Labs', 'Status', ''], (await get('/admin/images')).items.map(i => [
-        `${i.slug}:${i.version}`, i.base, i.size_bytes ? `${Math.round(i.size_bytes / 2 ** 20)} MiB` : '', i.labs, i.status,
+      images: async () => [table(['Image', 'On top of', 'Labs', 'Status', ''], (await get('/admin/images')).items.map(i => [
+        `${i.slug}:${i.version}`, i.base, i.labs, i.status,
         set(i.status === 'ready' ? 'Deprecate' : 'Mark ready', '/admin/images/' + i.id, {status: i.status === 'ready' ? 'deprecated' : 'ready'})]))],
       categories: async () => [table(['Category', 'Slug', 'Labs'], (await get('/categories')).items.map(c => [c.name, c.slug, c.labs])), el('p'),
         form({className: 'narrow'}, 'Add', async v => { await call('POST', '/admin/categories', v); await show(); },
