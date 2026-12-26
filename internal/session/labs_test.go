@@ -17,8 +17,42 @@ import (
 	"github.com/ursus161/shellcamp/internal/testdb"
 )
 
-// solutions are what a student types for each step of labs/runtime.sql.
+// solutions are what a student types for each step of seed/seed.sql and labs/runtime.sql.
 var solutions = map[string][]string{
+	"first-steps": {
+		`pwd > ~/where.txt`,
+		`mkdir projects`,
+		`cd projects; touch notes.txt`,
+	},
+	"file-permissions": {
+		`echo 'echo hello' > ~/hello.sh`,
+		`chmod u+x ~/hello.sh`,
+	},
+	"links": {
+		`echo hello > a.txt; ln a.txt hard.txt`,
+		`ln -s a.txt soft.txt`,
+		`rm a.txt`,
+	},
+	"find-and-grep": {
+		`find /etc -name '*.conf' > ~/conf.txt`,
+		`find /usr/bin -type f -size +1M > ~/big.txt`,
+		`grep -v nologin /etc/passwd > ~/shells.txt`,
+	},
+	"archives": {
+		`mkdir site; touch site/index.html; tar -czf site.tar.gz site`,
+		`tar -tzf site.tar.gz > list.txt`,
+		`mkdir backup; tar -xzf site.tar.gz -C backup`,
+	},
+	"shell-scripts": {
+		`echo 'echo "Hello $1"' > greet.sh`,
+		`echo 's=0; for n in "$@"; do s=$((s + n)); done; echo $s' > sum.sh`,
+		`echo '[ -e "$1" ] || exit 3' > exists.sh`,
+	},
+	"users-and-groups": {
+		`useradd -m maria`,
+		`groupadd devs; usermod -aG devs maria`,
+		`mkdir /srv/devs; chgrp devs /srv/devs; chmod 770 /srv/devs`,
+	},
 	"processes": {
 		`echo $$ > ~/shell.pid`,
 		`sleep 1000 &`,
@@ -102,7 +136,7 @@ func TestLabs(t *testing.T) {
 		ID   int
 		Slug string
 	}
-	w.s.repo.db.Raw("SELECT id, slug FROM labs WHERE slug NOT IN ('first-steps', 'file-permissions')").Scan(&labs)
+	w.s.repo.db.Raw("SELECT id, slug FROM labs").Scan(&labs)
 	if len(labs) != len(solutions) {
 		t.Fatalf("%d labs, %d solutions", len(labs), len(solutions))
 	}

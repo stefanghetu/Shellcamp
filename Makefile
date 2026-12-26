@@ -1,4 +1,4 @@
-.PHONY: proto build daemon api test test-native tools db-up db-down migrate-up migrate-down migrate-new db-psql seed labs
+.PHONY: proto build daemon api test test-native tools db-up db-down migrate-up migrate-down migrate-new db-psql seed labs demo
 
 # Needs buf, protoc-gen-go and protoc-gen-go-grpc on PATH (make tools).
 proto:
@@ -54,3 +54,7 @@ seed:
 # The runtime labs, after make seed.
 labs:
 	docker exec -i shellcamp-db psql -U shellcamp -d shellcamp -v ON_ERROR_STOP=1 < labs/runtime.sql
+
+# Made-up users, labs and classes on top of the real ones. Everybody's password is shellcamp, admin's too.
+demo: build
+	bin/seed -db "$(DB_URL)" -demo -admin-password shellcamp
