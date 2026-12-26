@@ -43,6 +43,8 @@ On a server with Ubuntu 24.04 or later and nothing else on it:
 make build && sudo deploy/install.sh
 ```
 
+The same command updates it. Users, labs and progress stay, and the database is saved in `/var/backups/shellcamp` before it changes. Open terminals stay too, unless the sandbox daemon itself changed. Migrations only add, they never drop what a user did.
+
 Nobody can log in as `admin` there until it gets a password:
 
 ```

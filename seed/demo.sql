@@ -13,6 +13,9 @@ FROM (
 ) x
 ON CONFLICT DO NOTHING;
 
+--the first version had 150 empty ones; out of the catalog, the progress on them stays
+UPDATE labs SET status = 'archived' WHERE slug ~ '^practice-[0-9]+$' AND status = 'published';
+
 --30 short labs, one idea in each: category, difficulty, minutes, title, task, hint, script that checks it
 CREATE TEMP TABLE practice (n SERIAL, category TEXT, difficulty TEXT, minutes INT, title TEXT, task TEXT, hint TEXT, source TEXT) ON COMMIT DROP;
 INSERT INTO practice (category, difficulty, minutes, title, task, hint, source) VALUES
@@ -153,7 +156,8 @@ FROM practice p JOIN labs l ON l.slug = 'practice-' || replace(lower(p.title), '
 WHERE NOT EXISTS (SELECT 1 FROM lab_steps s WHERE s.lab_id = l.id);
 
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
-UPDATE users SET password_hash = h FROM (SELECT crypt('shellcamp1', gen_salt('bf', 12)) AS h) x
+WITH x AS MATERIALIZED (SELECT crypt('shellcamp1', gen_salt('bf', 12)) AS h) --once, it is slow
+UPDATE users SET password_hash = h FROM x
 WHERE password_hash = '!' AND (email LIKE '%@example.com' OR username = 'admin');
 
 --some progress

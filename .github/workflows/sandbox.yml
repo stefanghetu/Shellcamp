@@ -46,6 +46,12 @@ jobs:
         with:
           go-version-file: go.mod
       - run: make build && sudo deploy/install.sh
-      - run: sudo deploy/install.sh # an update
+      - name: an update keeps the progress and the open terminals
+        run: |
+          state() { sudo -u shellcamp psql -d shellcamp -Atc 'SELECT count(*) FROM step_completions'; systemctl show -P MainPID shellcampd; }
+          sudo -u shellcamp psql -d shellcamp -c 'INSERT INTO step_completions (user_id, step_id) SELECT 1, id FROM lab_steps'
+          before=$(state)
+          make build && sudo deploy/install.sh
+          echo "$before" && [ "$(state)" = "$before" ]
       - name: 200 sandboxes, a crash and a stop
         run: sudo scripts/test-deploy.sh

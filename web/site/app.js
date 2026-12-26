@@ -313,7 +313,7 @@ const views = {
       return a;
     }), link('/live', 'live sessions'));
     const set = (text, path, body) => act(text, () => call('PATCH', path, body));
-    const del = (path, name) => act('Delete', () => confirm(`Delete ${name} for good, with everything in it?`) && call('DELETE', path));
+    const del = (path, name) => act('Delete', () => confirm(`Delete ${name} for good?`) && call('DELETE', path));
     const search = () => {
       const i = el('input', {name: 'q', type: 'search', placeholder: 'Search', ariaLabel: 'Search', value: q.get('q') ?? ''});
       return el('form', {onsubmit: e => { e.preventDefault(); location.hash = `#/admin/${tab}?q=` + encodeURIComponent(i.value); }}, i);
@@ -334,7 +334,7 @@ const views = {
       labs: async () => [search(), ...await list('/admin/labs?' + query, ['Lab', 'Author', 'Changed', 'Status', ''], l => [
         link('#/labs/' + l.id, l.title), l.author, date(l.updated_at), l.status,
         el('div', {className: 'row'}, l.status === 'draft' ? '' : set(l.status === 'archived' ? 'Publish' : 'Archive', '/admin/labs/' + l.id, {status: l.status === 'archived' ? 'published' : 'archived'}),
-          del('/admin/labs/' + l.id, l.title))])],
+          del('/admin/labs/' + l.id, l.title + ' and the progress of everyone on it (Archive keeps that)'))])],
       images: async () => [table(['Image', 'On top of', 'Labs', 'Status', ''], (await get('/admin/images')).items.map(i => [
         `${i.slug}:${i.version}`, i.base, i.labs, i.status,
         el('div', {className: 'row'}, set(i.status === 'ready' ? 'Deprecate' : 'Mark ready', '/admin/images/' + i.id, {status: i.status === 'ready' ? 'deprecated' : 'ready'}),
