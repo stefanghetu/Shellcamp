@@ -2,16 +2,13 @@ package lab
 
 import (
 	"encoding/base64"
-	"encoding/json"
-	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 
-	"github.com/gin-gonic/gin"
-
 	"github.com/ursus161/shellcamp/internal/query"
 	"github.com/ursus161/shellcamp/internal/testdb"
+	"github.com/ursus161/shellcamp/internal/testhttp"
 )
 
 func TestCatalog(t *testing.T) {
@@ -28,16 +25,10 @@ func TestCatalog(t *testing.T) {
 		UPDATE labs SET starts_count = 7 WHERE slug = 'aaa'`).Error; err != nil {
 		t.Fatal(err)
 	}
-	r := gin.New()
-	NewHandler(NewService(db)).Register(r.Group(""))
+	c := testhttp.New(t, 0, NewHandler(NewService(db)).Register)
 	get := func(q url.Values, code int) (p query.Page[Card]) {
 		t.Helper()
-		w := httptest.NewRecorder()
-		r.ServeHTTP(w, httptest.NewRequest("GET", "/labs?"+q.Encode(), nil))
-		if w.Code != code {
-			t.Fatalf("%v: %d %s", q, w.Code, w.Body)
-		}
-		json.Unmarshal(w.Body.Bytes(), &p)
+		c.Call(code, 0, "GET", "/labs?"+q.Encode(), "", &p)
 		return p
 	}
 

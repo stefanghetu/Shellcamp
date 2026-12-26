@@ -1,4 +1,4 @@
-// Package landing has the numbers and the labs on the first page.
+// Package landing is the first page.
 package landing
 
 import (
@@ -34,7 +34,7 @@ type Handler struct {
 
 func NewHandler(db *gorm.DB, labs *lab.Service) *Handler { return &Handler{db: db, labs: labs} }
 
-// get counts at most every 30 seconds, it's the page everybody opens
+// get counts at most every 30 seconds
 func (h *Handler) get(ctx context.Context) (Landing, error) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -62,10 +62,9 @@ func (h *Handler) get(ctx context.Context) (Landing, error) {
 	return l, err
 }
 
-// Register puts the landing route on g, the /api/v1 group
+// Register adds the routes to g
 func (h *Handler) Register(g *gin.RouterGroup) {
-	g.GET("/landing", func(c *gin.Context) {
-		l, err := h.get(c.Request.Context())
-		apperr.Answer(c, 200, l, err)
-	})
+	g.GET("/landing", apperr.Do(200, func(c *gin.Context) (any, error) {
+		return h.get(c.Request.Context())
+	}))
 }

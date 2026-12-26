@@ -1,4 +1,4 @@
-// Package policy says who may do what. Handlers ask here, so the rules stay in one place.
+// Package policy says who may do what.
 package policy
 
 import (
@@ -15,34 +15,31 @@ type Actor struct {
 
 func (a Actor) Guest() bool { return a.ID == 0 }
 
-// Owns is for things with one owner. Admins can do what the owner can;
-// owner is nil when the account was deleted.
+// Owns is true for the owner and admins. owner is nil when the account was deleted.
 func (a Actor) Owns(owner *int64) bool {
 	return a.Admin || owner != nil && !a.Guest() && *owner == a.ID
 }
 
-// CanOpenLab is the condition for a published lab l that the caller may open. A private one is for its
-// author, admins, and the classes that have it. Use it with a.Args().
+// CanOpenLab is the condition to open a published lab l, with the arguments of a.Args()
 const CanOpenLab = `(l.visibility <> 'private' OR @admin OR l.author_id = @me OR EXISTS (
 	SELECT 1 FROM classroom_labs cl JOIN classrooms k ON k.id = cl.classroom_id
 	WHERE cl.lab_id = l.id AND (k.owner_id = @me OR EXISTS (
 		SELECT 1 FROM classroom_members m WHERE m.classroom_id = k.id AND m.user_id = @me AND m.status = 'accepted'))))`
 
-// Args are the named arguments of the conditions in this package
 func (a Actor) Args() map[string]any { return map[string]any{"me": a.ID, "admin": a.Admin} }
 
 const key = "actor"
 
 func Set(c *gin.Context, a Actor) { c.Set(key, a) }
 
-// From is the caller of this request, set by the auth middleware
+// From is the caller of this request
 func From(c *gin.Context) Actor {
 	v, _ := c.Get(key)
 	a, _ := v.(Actor)
 	return a
 }
 
-// Member lets in everyone who is logged in
+// Member lets in who is logged in
 func Member(c *gin.Context) {
 	if From(c).Guest() {
 		apperr.Answer(c, 0, nil, apperr.New(401, "log in first"))

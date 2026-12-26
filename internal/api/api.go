@@ -12,7 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// Handler serves the given hosts only, with the pages and /api/v1 routes. who finds the caller of a route.
+// Handler serves the pages and the /api/v1 routes, for the given hosts only.
 func Handler(hosts []string, pages map[string][]byte, who gin.HandlerFunc, register ...func(*gin.RouterGroup)) *gin.Engine {
 	r := gin.Default()
 	r.SetTrustedProxies([]string{"127.0.0.1", "::1"}) // or anyone could make up an X-Forwarded-For

@@ -1,16 +1,15 @@
---full-text search over title and summary, 'simple' keeps command names like ls and ps as they are
+--'simple' keeps command names like ls and ps
 ALTER TABLE labs ADD COLUMN search_vec tsvector GENERATED ALWAYS AS (
     setweight(to_tsvector('simple', title), 'A') || setweight(to_tsvector('simple', summary), 'B')
 ) STORED;
 
 CREATE INDEX labs_search_idx ON labs USING GIN (search_vec);
 CREATE INDEX labs_author_idx ON labs (author_id);
---the other catalog sorts, published_at already has labs_catalog_idx
+--the other catalog sorts
 CREATE INDEX labs_title_sort_idx   ON labs (lower(title), id)      WHERE status = 'published';
 CREATE INDEX labs_minutes_sort_idx ON labs (estimated_minutes, id) WHERE status = 'published';
 
---one live session per user, whatever the lab
---databases from before the api enforced it may have more, keep only the newest
+--one live session per user, keep the newest
 UPDATE sessions s SET state = 'stopped', ended_at = now()
 WHERE s.state IN ('starting', 'running') AND EXISTS (
     SELECT 1 FROM sessions n

@@ -1,8 +1,8 @@
---the admin, images, categories and the 7 basic labs, running it twice changes nothing
---TestLabs solves every step in a real sandbox, add the solution there when you add a step
+--admin, images, categories and 7 basic labs, safe to run again
+--new steps need a solution in labs_test.go
 BEGIN;
 
---'!' is not a real hash so nobody can log in as admin until it gets a password, see README
+--'!' is not a hash: admin needs a password first, see README
 INSERT INTO users (username, email, password_hash, display_name, role)
 VALUES ('admin', 'admin@shellcamp.local', '!', 'Admin', 'admin')
 ON CONFLICT DO NOTHING;

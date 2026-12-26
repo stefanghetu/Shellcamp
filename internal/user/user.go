@@ -54,7 +54,7 @@ func (r repo) find(ctx context.Context, cond string, arg any) (m struct {
 	return m, apperr.Found(err, "user")
 }
 
-// progress has the labs that aren't public only when all is true
+// progress skips the labs that aren't public, unless all
 func (r repo) progress(ctx context.Context, userID int64, all bool) ([]Progress, error) {
 	out := []Progress{}
 	err := r.db.WithContext(ctx).Raw(`
@@ -93,7 +93,7 @@ func (s *Service) me(ctx context.Context, a policy.Actor) (Me, error) {
 	return Me{m.Profile, a.ID, m.Email}, err
 }
 
-// Changes has only what the client sent, the rest stays nil
+// Changes are nil when not sent
 type Changes struct {
 	Email       *string `json:"email"`
 	DisplayName *string `json:"display_name"`
@@ -145,7 +145,7 @@ func (s *Service) update(ctx context.Context, a policy.Actor, ch Changes) (Me, e
 	return s.me(ctx, a)
 }
 
-// confirm asks for the password again, a stolen access token is not enough for the big changes
+// confirm asks for the password again
 func (s *Service) confirm(ctx context.Context, a policy.Actor, password string) error {
 	var hash string
 	if err := s.repo.db.WithContext(ctx).Table("users").Select("password_hash").Where("id = ?", a.ID).Take(&hash).Error; err != nil {
@@ -157,8 +157,7 @@ func (s *Service) confirm(ctx context.Context, a policy.Actor, password string) 
 	return nil
 }
 
-// delete takes everything of the user with it, but not their labs. An open sandbox
-// has no row anymore, so the session package stops it in its next round.
+// delete keeps their labs. An open sandbox is stopped by the next reconciliation.
 func (s *Service) delete(ctx context.Context, a policy.Actor, password string) error {
 	if a.Admin {
 		return apperr.Conflict("an admin can't be deleted, ask another admin to make you a member first")
@@ -169,7 +168,7 @@ func (s *Service) delete(ctx context.Context, a policy.Actor, password string) e
 	return s.repo.db.WithContext(ctx).Exec("DELETE FROM users WHERE id = ?", a.ID).Error
 }
 
-// password changes it and logs out the other devices, this page included once its access token expires
+// password also logs out all devices
 func (s *Service) password(ctx context.Context, a policy.Actor, old, next string) error {
 	if err := auth.CheckPassword(next); err != nil {
 		return err
@@ -194,17 +193,15 @@ type Handler struct{ s *Service }
 
 func NewHandler(s *Service) *Handler { return &Handler{s} }
 
-// Register puts the user routes on g, the /api/v1 group
+// Register adds the routes to g
 func (h *Handler) Register(g *gin.RouterGroup) {
-	g.GET("/users/:username", func(c *gin.Context) {
-		p, err := h.s.profile(c.Request.Context(), policy.From(c), c.Param("username"))
-		apperr.Answer(c, 200, p, err)
-	})
+	g.GET("/users/:username", apperr.Do(200, func(c *gin.Context) (any, error) {
+		return h.s.profile(c.Request.Context(), policy.From(c), c.Param("username"))
+	}))
 	m := g.Group("/me", policy.Member)
-	m.GET("", func(c *gin.Context) {
-		me, err := h.s.me(c.Request.Context(), policy.From(c))
-		apperr.Answer(c, 200, me, err)
-	})
+	m.GET("", apperr.Do(200, func(c *gin.Context) (any, error) {
+		return h.s.me(c.Request.Context(), policy.From(c))
+	}))
 	m.PATCH("", apperr.Body(200, func(c *gin.Context, ch Changes) (any, error) {
 		return h.s.update(c.Request.Context(), policy.From(c), ch)
 	}))
