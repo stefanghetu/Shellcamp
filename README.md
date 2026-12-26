@@ -10,17 +10,18 @@ The sandbox is not Docker: it is a **custom container runtime written in Go** (L
 
 ## Features
 
-- [ ] Register, login and logout with JWT; roles: guest, member, admin
-- [ ] Lab catalog with categories, search, filters, sorting and pagination
-- [ ] Real Linux terminal in the browser, one isolated sandbox per user
-- [ ] Guided lab steps with automatic verification
-- [ ] Progress tracking per user
+- [x] Register, login and logout with JWT; roles: guest, member, admin
+- [x] Lab catalog with categories, search, filters, sorting and pagination
+- [x] Real Linux terminal in the browser, one isolated sandbox per user
+- [x] Guided lab steps with automatic verification
+- [x] Progress tracking per user
 - [ ] Reviews and ratings for labs
-- [ ] User profiles, public or private
-- [ ] Follow and join requests (approve / reject)
-- [ ] Classrooms and assignments (teacher and students)
-- [ ] Admin panel: manage users and labs, audit log
-- [ ] Landing page
+- [x] User profiles, public or private
+- [x] Join requests for classes (approve / reject)
+- [ ] Follow other users
+- [x] Classrooms and assignments (teacher and students)
+- [x] Admin panel: manage users and labs, audit log
+- [x] Landing page
 
 ## Architecture
 
@@ -34,6 +35,10 @@ Browser ──REST/WebSocket──> api (Gin, unprivileged) ──gRPC (unix soc
 - **shellcampd**: creates and destroys sandboxes, attaches terminals, runs step checks
 - **shellcamp-init**: PID 1 inside each sandbox, opens the PTY and hands it to the daemon
 - **PostgreSQL**: users, labs, sessions, progress; desired state and history
+
+The web side of the api goes handler -> service -> repository: `internal/{auth,user,lab,classroom,landing,admin}`, with `policy` for who may do what, `query` for sorted and paged lists and `apperr` for errors. `web/site` has the pages, `web/player` the terminal.
+
+Read more: [SANDBOX.md](SANDBOX.md) about isolation, [IMAGES.md](IMAGES.md) about the rootfs images, [LABS.md](LABS.md) about writing labs, and `/docs` on a running api for the REST API, from `web/docs/openapi.yaml`.
 
 ## Stack
 
@@ -66,7 +71,7 @@ sc check s1 '{"checks":[{"portListening":{"port":80}}]}'
 sc rm s1
 ```
 
-Browser terminal: `make api` next to the daemon and a seeded database, open http://localhost:8080/play. `-dev-user` makes every request without a token that user, only on a loopback `-addr`; without it you have to log in. `-image` replaces the image of every lab. Behind a real name, list it in `-host`: other Host headers are refused.
+The site: `make api` next to the daemon and a seeded database, open http://localhost:8080. `make demo` adds made-up users, labs and classes, everybody's password is `shellcamp`. `-dev-user` makes every request without a token that user, only on a loopback `-addr`; without it you have to log in. `-image` replaces the image of every lab. Behind a real name, list it in `-host`: other Host headers are refused.
 
 `/live` lists the sessions running now, to watch read-only: all of them for an admin, who can also stop them, those of their classes for a teacher.
 
