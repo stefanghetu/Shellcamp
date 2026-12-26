@@ -6,7 +6,7 @@ proto:
 	buf generate
 
 build:
-	go build -o bin/ ./cmd/...
+	go build -buildvcs=false -o bin/ ./cmd/... # the same code gives the same files, see deploy/install.sh
 
 daemon: build
 	bin/shellcampd -driver docker -socket $(XDG_RUNTIME_DIR)/shellcamp/shellcampd.sock
