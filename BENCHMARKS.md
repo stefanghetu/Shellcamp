@@ -1,12 +1,6 @@
 # Benchmarks
 
-`sandboxctl bench` against a running shellcampd. Prompt = Create call until the first Attach output byte. Bench sessions: 64 MB, 250 millis CPU, 64 pids, image alpine; 200 file_exists checks round-robin over the live sessions.
-
-```
-make build
-bin/shellcampd -driver docker -socket $XDG_RUNTIME_DIR/scb/d.sock &
-bin/sandboxctl -socket $XDG_RUNTIME_DIR/scb/d.sock bench -n 30 -cycles 100
-```
+Measured with `sandboxctl bench` against a running shellcampd. The command is gone, its last version is in commit 1e3ba3b. Prompt = Create call until the first Attach output byte. Bench sessions: 64 MB, 250 millis CPU, 64 pids, image alpine; 200 file_exists checks round-robin over the live sessions.
 
 Machine: AMD Ryzen 9 7940HS, 16 threads, 30 GB RAM, Linux 7.0.0-48-generic, Docker 29.9.3. Targets: prompt p50 < 150 ms, p99 < 500 ms; check p99 < 200 ms; no leftovers.
 
@@ -55,7 +49,7 @@ No run left sessions or containers. The native run also left no mounts, cgroups 
 
 ## 2026-12-24, native, under systemd
 
-`scripts/test-deploy.sh` on a GitHub runner (4 vCPU, 16 GB RAM, Ubuntu 26.04), with the units of `deploy/`. It runs in CI on every push. All targets met.
+`scripts/test-deploy.sh` on a GitHub runner (4 vCPU, 16 GB RAM, Ubuntu 26.04), with the units of `deploy/`. All targets met.
 
 | | n | p50 | p95 | p99 | max | errors |
 |---|---:|---:|---:|---:|---:|---:|

@@ -40,7 +40,6 @@ func main() {
 	socket := flag.String("daemon-socket", filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "shellcamp/shellcampd.sock"), "shellcampd unix socket")
 	hosts := flag.String("host", "localhost,127.0.0.1,::1", "names this server is reached by; other Host headers are refused")
 	image := flag.String("image", "", "image for every session instead of the lab's, for development")
-	syslab := flag.Bool("syslab", false, "syslab profile for every session: ptrace, mounts, namespaces, network admin")
 	devUser := flag.String("dev-user", "", "for development: requests without a token are this user, needs a loopback -addr")
 	flag.Parse()
 	// one pool for the whole api; pgx reuses a few open connections
@@ -71,9 +70,6 @@ func main() {
 	who := func(c *gin.Context) session.Actor { return session.Actor(policy.From(c)) }
 	sessions := session.NewService(gdb, pb.NewSandboxServiceClient(conn))
 	sessions.Image = *image
-	if *syslab {
-		sessions.Profile = pb.Profile_PROFILE_SYSLAB
-	}
 	go sessions.Run()
 	handler := routes(strings.Split(*hosts, ","), gdb, users, session.NewHandler(sessions, who))
 	log.Printf("listening on %s, daemon %s", *addr, *socket)

@@ -1,6 +1,6 @@
 #!/bin/bash
-# Benchmarks an installed Shellcamp, then crashes and stops its daemon, and fails on anything
-# left behind. For a throwaway machine, as root after deploy/install.sh.
+# Starts 200 sandboxes on an installed Shellcamp, crashes and stops its daemon, and fails on
+# anything left behind. For a throwaway machine, as root after deploy/install.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 sc=/opt/shellcamp/bin/sandboxctl
@@ -24,18 +24,13 @@ up
 sleep 1 # the api, unprivileged, has listed the sandboxes by now
 none grep reconcile: <(journalctl -u shellcamp-api --since -20s)
 
-$sc bench -n 30 -cycles "${SHELLCAMP_CYCLES:-1000}" | tee bench.txt
-awk '/ms/ && $NF != 0 && !/concurrent/ { exit 1 }' bench.txt
-grep 'left by this run: 0 ' bench.txt
-[ "$(boxes)" = 0 ]
-
 free() { awk '/MemAvailable/ { print int($2 / 1024) }' /proc/meminfo; }
 systemctl stop shellcamp-api # it would destroy sandboxes it has no session for
 before=$(free)
 for i in $(seq 200); do $sc create idle-$i >/dev/null; done
 sleep 2
 [ "$(boxes)" = 200 ]
-echo "200 idle sessions take $((before - $(free))) MiB of $(awk '/MemTotal/ { print int($2 / 1024) }' /proc/meminfo)" | tee -a bench.txt
+echo "200 idle sessions take $((before - $(free))) MiB of $(awk '/MemTotal/ { print int($2 / 1024) }' /proc/meminfo)"
 
 systemctl kill -s KILL shellcampd # a crash: systemd restarts it, and it cleans up
 sleep 3

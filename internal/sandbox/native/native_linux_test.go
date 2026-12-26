@@ -216,7 +216,7 @@ func TestRunScriptCallerGone(t *testing.T) {
 var testLimits = sandbox.Limits{MemoryMB: 64, CPUMillis: 500, Pids: 64, TmpfsMB: 16}
 
 // newNative returns a test driver; it fails the test if a mount, cgroup or state entry is left.
-// Needs root and an image owned by uid 100000 at $SHELLCAMP_IMAGES/alpine/latest/rootfs (see README).
+// Needs root and an image owned by uid 100000 at $SHELLCAMP_IMAGES/alpine/latest/rootfs (see IMAGES.md).
 func newNative(t *testing.T) (d *Driver, images, state, exe string) {
 	if os.Geteuid() != 0 {
 		t.Skip("needs root")

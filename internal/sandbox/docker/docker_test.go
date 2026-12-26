@@ -18,8 +18,8 @@ import (
 
 // start creates a sandbox and removes it after; skips without docker.
 // Tests need the alpine image.
-func start(t *testing.T, profile sandbox.Profile, memMB uint32, network string) (*Driver, context.Context, string) {
-	d, err := New(network)
+func start(t *testing.T, profile sandbox.Profile, memMB uint32) (*Driver, context.Context, string) {
+	d, err := New()
 	if err != nil {
 		t.Skip("docker client:", err)
 	}
@@ -40,7 +40,7 @@ func start(t *testing.T, profile sandbox.Profile, memMB uint32, network string) 
 
 // TestDriver walks every Driver method once.
 func TestDriver(t *testing.T) {
-	d, ctx, id := start(t, sandbox.ProfileDefault, 128, "none")
+	d, ctx, id := start(t, sandbox.ProfileDefault, 128)
 
 	if err := d.Create(ctx, sandbox.Spec{ID: id, Image: "alpine", Limits: sandbox.Limits{MemoryMB: 128, CPUMillis: 500, Pids: 64}}); err != nil {
 		t.Fatal("repeated Create:", err)
@@ -56,6 +56,9 @@ func TestDriver(t *testing.T) {
 
 	if _, out, err := d.RunScript(ctx, id, "pwd"); err != nil || strings.TrimSpace(string(out)) != "/root" {
 		t.Fatalf("starts in %q, %v, want /root", out, err)
+	}
+	if _, out, err := d.RunScript(ctx, id, "echo /sys/class/net/*"); err != nil || strings.TrimSpace(string(out)) != "/sys/class/net/lo" {
+		t.Fatalf("networks: %s %v, want only lo", out, err)
 	}
 	code, _, err := d.RunScript(ctx, id, "echo hi > /tmp/x && ln -s /tmp/x /tmp/link && (setsid nc -lk -p 8080 -e true </dev/null >/dev/null 2>&1 &) && sleep 0.3")
 	if err != nil || code != 0 {
@@ -107,7 +110,7 @@ func TestDriver(t *testing.T) {
 
 // TestDriverEdges covers large script output and OOM reporting.
 func TestDriverEdges(t *testing.T) {
-	d, ctx, id := start(t, sandbox.ProfileDefault, 64, "none")
+	d, ctx, id := start(t, sandbox.ProfileDefault, 64)
 
 	// output past MaxOutput must not change the exit code
 	if code, _, err := d.RunScript(ctx, id, "head -c 200000 /dev/zero | tr '\\0' a; exit 0"); err != nil || code != 0 {
@@ -152,7 +155,7 @@ func TestDriverEdges(t *testing.T) {
 
 // TestSyslab checks SYS_PTRACE is added, SYS_ADMIN is not, and seccomp is off.
 func TestSyslab(t *testing.T) {
-	d, ctx, id := start(t, sandbox.ProfileSyslab, 64, "none")
+	d, ctx, id := start(t, sandbox.ProfileSyslab, 64)
 
 	_, out, err := d.RunScript(ctx, id, "grep -E 'CapEff|Seccomp:' /proc/self/status")
 	if err != nil {
@@ -166,18 +169,5 @@ func TestSyslab(t *testing.T) {
 	}
 	if code, out, err := d.RunScript(ctx, id, "ip link add v0 type veth peer name v1 && ip addr add 10.9.0.1/24 dev v0 && ip link set v0 up"); err != nil || code != 0 {
 		t.Fatalf("syslab network admin: %d %v %s", code, err, out)
-	}
-}
-
-// TCP, not ping: hosted CI runners drop ICMP.
-func TestNetwork(t *testing.T) {
-	for network, want := range map[string]int{"none": 1, "bridge": 0} {
-		t.Run(network, func(t *testing.T) {
-			d, ctx, id := start(t, sandbox.ProfileDefault, 64, network)
-			code, out, err := d.RunScript(ctx, id, "nc -z -w 5 1.1.1.1 80")
-			if err != nil || (code == 0) != (want == 0) {
-				t.Fatalf("%s: code %d, %v, %s", network, code, err, out)
-			}
-		})
 	}
 }

@@ -28,7 +28,7 @@ jobs:
       - name: native driver as root
         run: |
           go test -c -o native.test ./internal/sandbox/native
-          sudo ./native.test -test.run TestNative -test.v
+          sudo SHELLCAMP_CYCLES=1000 ./native.test -test.run TestNative -test.v
       - name: every lab solved, from the browser's side down to a native sandbox
         run: |
           make build
@@ -47,5 +47,5 @@ jobs:
           go-version-file: go.mod
       - run: make build && sudo deploy/install.sh
       - run: sudo deploy/install.sh # an update
-      - name: 1000 sandboxes, a crash and a stop
+      - name: 200 sandboxes, a crash and a stop
         run: sudo scripts/test-deploy.sh

@@ -26,8 +26,6 @@ var (
 	maxStarting = flag.Int("max-starting", 8, "sandbox starts allowed in flight at once")
 	images      = flag.String("images", "/var/lib/shellcamp/images", "native: one unpacked rootfs per subdirectory")
 	cgroup      = flag.String("cgroup", "/sys/fs/cgroup", "native: cgroup v2 directory for the sandboxes, the unit's own under systemd")
-	// shortcut: one network for every sandbox, choose it per lab once labs carry it.
-	network = flag.String("docker-network", "none", `docker: "none" or "bridge" (internet through NAT; also reaches the host and LAN)`)
 )
 
 func main() {
@@ -84,7 +82,7 @@ func run() error {
 func newDriver() (sandbox.Driver, error) {
 	switch *driver {
 	case "docker":
-		return docker.New(*network)
+		return docker.New()
 	case "native":
 		exe, err := os.Executable()
 		if err != nil {

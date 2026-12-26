@@ -1,2 +1,2 @@
-# Small and quick, for tests and the benchmark. No lab uses it.
+# Small and quick, for tests. No lab uses it.
 FROM alpine

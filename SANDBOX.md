@@ -57,9 +57,38 @@ Script checks run inside, confined like a shell, with a timeout of 30 s at most 
 ## Known limits
 
 - **One kernel.** A kernel exploit is an escape. For a public demo use a disposable VPS with nothing else on it, keep its kernel updated, and leave syslab off.
-- The kernel counts some objects per user, and charges a sandbox's to root, who made its user namespace. With the default `fs.inotify.max_user_instances` of 128 one sandbox uses them up for the host and every other sandbox. The README's setup raises it, so the sandbox's own memory and pids limits come first.
+- The kernel counts some objects per user, and charges a sandbox's to root, who made its user namespace. With the default `fs.inotify.max_user_instances` of 128 one sandbox uses them up for the host and every other sandbox. `deploy/install.sh` raises it, so the sandbox's own memory and pids limits come first.
 - All sandboxes share one uid range: who escapes from one reaches the files of the others.
 - A script that calls `setsid` in a child survives its timeout, until the sandbox is destroyed.
 - On a host with swap but no swap accounting, a sandbox can swap past its memory limit.
 - The daemon is root with `SYS_ADMIN`. `deploy/shellcampd.service` removes its network and makes the host's files read-only for it, which contains mistakes, not a taken over daemon.
 - **The docker driver is weaker**, a fallback for development: no user namespace (root inside is host root unless dockerd remaps), no limit on disk, syslab without seccomp, ports read by a command inside the container. A path the user broke is an error there, not a failed check.
+
+## Run the daemon by hand
+
+With `make daemon` running, on docker:
+
+```
+alias sc="bin/sandboxctl -socket $XDG_RUNTIME_DIR/shellcamp/shellcampd.sock"
+sc create s1 && sc attach s1   # Ctrl-] detaches, the session stays
+sc check s1 '{"checks":[{"portListening":{"port":80}}]}'
+sc rm s1
+```
+
+The native driver needs root, Linux 5.14 or later with cgroup v2, util-linux 2.39 or later, the images of `sudo deploy/images.sh`, and a private mount namespace:
+
+```
+make build
+sudo unshare -m --propagation private bin/shellcampd -driver native
+sudo bin/sandboxctl create s1 && sudo bin/sandboxctl attach s1
+```
+
+- Images are in `-images`, each in `<name>/<version>/rootfs`, owned by uid 100000. One can be on top of another (`base_image_id`), as a full rootfs or only the difference.
+- Sandboxes are the cgroups `shellcamp-sandboxes/s-<id>` below `-cgroup`, a directory that must hold no processes.
+- Under systemd (254 or later) the units of `deploy/` do all this, see `deploy/install.sh`.
+
+`SHELLCAMP_LABS=docker go test -run TestLabs ./internal/session` solves every lab in a real sandbox, with `TEST_DB_URL` set as in `make test`.
+
+## Sessions
+
+A session lasts 1 h, can be extended by 15 min twice, and ends after 15 min without a keystroke. The `sessions` table is what should be running: a restart of the api keeps them, and every 30 s the api closes what is over or lost and destroys sandboxes without a live row.
