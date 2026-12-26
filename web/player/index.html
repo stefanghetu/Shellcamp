@@ -34,6 +34,7 @@
 </head>
 <body>
 <header>
+  <a href="/#/labs">Labs</a>
   <h1 id="title">Shellcamp</h1>
   <span id="status" role="status"></span>
   <a id="go" hidden></a>
@@ -100,7 +101,6 @@ async function load(id) {
   tick();
 }
 
-// shortcut: markdown shows as written, render it with the lab page's sanitizer once that exists.
 function card(step) {
   const out = el('div', {role: 'status'});
   const say = (text, className) => out.replaceChildren(el('p', {className}, text));
@@ -118,8 +118,8 @@ function card(step) {
     btn.disabled = false;
   };
   return el('li', {id: 'step-' + step.id, className: step.completed ? 'done' : ''},
-    el('h2', {}, step.title), el('p', {}, step.instructions),
-    step.hint ? el('details', {}, el('summary', {}, 'Hint'), el('p', {}, step.hint)) : '', btn, out);
+    el('h2', {}, step.title), md(step.instructions),
+    step.hint ? el('details', {}, el('summary', {}, 'Hint'), md(step.hint)) : '', btn, out);
 }
 
 function controls(on) {
@@ -210,6 +210,7 @@ function reconnect() {
 
 main().catch(e => {
   say(e.message);
+  if (e.status === 401) link('Log in', '/#/login?next=' + encodeURIComponent(location.pathname + location.search));
   if (e.body?.session_id) link('Go to it', '/play?session=' + e.body.session_id);
 });
 </script>
