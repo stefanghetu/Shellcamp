@@ -55,6 +55,6 @@ seed:
 labs:
 	docker exec -i shellcamp-db psql -U shellcamp -d shellcamp -v ON_ERROR_STOP=1 < labs/runtime.sql
 
-# Made-up users, labs and classes on top of the real ones. Everybody's password is shellcamp1, admin's too.
+# Made-up data, everybody's password is shellcamp1, admin's too.
 demo: seed labs
 	docker exec -i shellcamp-db psql -U shellcamp -d shellcamp -v ON_ERROR_STOP=1 < seed/demo.sql

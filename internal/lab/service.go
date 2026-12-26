@@ -8,7 +8,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"gorm.io/gorm"
 
@@ -33,8 +32,8 @@ func (s *Service) catalog(ctx context.Context, v url.Values) (query.Page[Card], 
 			return query.Page[Card]{}, apperr.BadRequest("minutes must be between 1 and 600")
 		}
 	}
-	if len(f.search) > 100 || !utf8.ValidString(f.search) || strings.ContainsRune(f.search, 0) {
-		return query.Page[Card]{}, apperr.BadRequest("the search is too long or not text")
+	if len(f.search) > 100 {
+		return query.Page[Card]{}, apperr.BadRequest("the search is too long")
 	}
 	return s.repo.catalog(ctx, f, l)
 }
@@ -47,7 +46,7 @@ func (s *Service) mine(ctx context.Context, a policy.Actor, v url.Values) (query
 	return s.repo.mine(ctx, a.ID, l)
 }
 
-// get is for everyone if the lab is published, otherwise only for who can edit it
+// get hides a lab that is not published from who can't edit it
 func (s *Service) get(ctx context.Context, a policy.Actor, id int64) (Lab, error) {
 	l, err := s.repo.lab(ctx, id, a.ID)
 	if err != nil {
@@ -74,7 +73,7 @@ func (s *Service) editable(ctx context.Context, a policy.Actor, id int64) (Lab, 
 	return l, err
 }
 
-// Input is a lab as the editor sends it, always whole
+// Input is a whole lab from the editor
 type Input struct {
 	Slug             string `json:"slug"`
 	Title            string `json:"title"`
@@ -117,7 +116,7 @@ func (in *Input) check() error {
 			return apperr.BadRequest(fmt.Sprintf("step %d is there twice", i+1))
 		}
 		seen[st.ID] = true
-		// a bad spec would only show up as an error for the student
+		// or the student would get the error
 		if _, err := checks.ParseSpec(st.CheckSpec); err != nil {
 			return apperr.BadRequest(fmt.Sprintf("step %d: %v", i+1, err))
 		}
@@ -146,7 +145,7 @@ func (s *Service) save(ctx context.Context, a policy.Actor, old Lab, in Input) (
 	if err := in.check(); err != nil {
 		return old, err
 	}
-	// a lab can stay on an image that was deprecated since
+	// it can stay on a deprecated image
 	if in.ImageID != old.ImageID {
 		if ok, err := s.repo.imageReady(ctx, in.ImageID); err != nil {
 			return old, err
@@ -196,11 +195,11 @@ func (s *Service) delete(ctx context.Context, a policy.Actor, id int64) error {
 	return err
 }
 
-// First are the first n labs of the catalog in one of its sorts, for the landing page
+// First is for the landing page
 func (s *Service) First(ctx context.Context, sort string, n int) ([]Card, error) {
 	page, err := s.catalog(ctx, url.Values{"sort": {sort}, "limit": {strconv.Itoa(n)}})
 	return page.Items, err
 }
 
-// Categories are all of them, with how many labs each has
+// Categories is for the landing page
 func (s *Service) Categories(ctx context.Context) ([]Category, error) { return s.repo.categories(ctx) }

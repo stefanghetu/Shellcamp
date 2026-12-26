@@ -1,9 +1,10 @@
-// The site: one page, the part after # picks the view. api calls, el and md are in /common.js.
+// The part after # picks the view. call, el and md are in /common.js.
 const $ = id => document.getElementById(id);
 let me = null; // null is a guest
 
 const get = path => call('GET', path);
 const link = (href, text, className = '') => el('a', {href, className}, text);
+const dim = text => el('p', {className: 'dim'}, text);
 const date = s => new Date(s).toLocaleDateString(undefined, {dateStyle: 'medium'});
 const count = (n, one) => `${n} ${one}${n === 1 ? '' : 's'}`;
 
@@ -14,7 +15,7 @@ function toast(text) {
   toastTimer = setTimeout(() => $('toast').textContent = '', 5000);
 }
 
-// button runs f on click, disabled until it ends; errors go to the toast
+// button is disabled while f runs, errors go to the toast
 function button(text, f, props = {}) {
   const b = el('button', {type: 'button', ...props}, text);
   b.onclick = async () => {
@@ -25,7 +26,7 @@ function button(text, f, props = {}) {
   return b;
 }
 
-// act is a button that changes something on the page, which then loads again
+// act is a button that reloads the page after f
 const act = (text, f) => button(text, async () => { await f(); await show(); });
 
 const field = (label, input) => el('label', {}, el('span', {}, label), input);
@@ -34,7 +35,10 @@ const select = (props, options) => {
   return Object.assign(s, props); // the value only sticks once the options are there
 };
 
-// form calls submit with the values by name; errors show above the button
+const newPassword = (name, label) => field(label, el('input', {name, type: 'password', autocomplete: 'new-password', required: true,
+  minLength: 8, pattern: '(?=.*\\p{L})(?=.*\\p{Nd}).*', title: 'at least a letter and a digit'}));
+
+// form calls submit with the values by name
 function form(props, submitText, submit, ...kids) {
   const err = el('p', {className: 'bad', role: 'alert'});
   const b = el('button', {className: 'main'}, submitText);
@@ -55,14 +59,14 @@ function table(head, rows) {
     el('tbody', {}, ...rows.map(r => el('tr', {}, ...r.map(c => el('td', {}, c ?? '')))))));
 }
 
-// pages fills list with the items of path, a page at a time
+// pages fills list, a page at a time
 async function pages(path, list, empty, draw) {
   const more = button('Show more', () => load());
   let cursor;
   async function load() {
     const p = await get(path + (path.includes('?') ? '&' : '?') + (cursor ? 'cursor=' + cursor : ''));
     list.append(...p.items.map(draw));
-    if (!cursor && !p.items.length) list.append(el('p', {className: 'dim'}, empty));
+    if (!cursor && !p.items.length) list.append(dim(empty));
     cursor = p.next_cursor;
     more.hidden = !cursor;
   }
@@ -77,7 +81,7 @@ const labCard = l => el('a', {className: 'card', href: '#/labs/' + l.id},
 
 const difficulties = ['beginner', 'intermediate', 'advanced'].map(d => [d, d]);
 
-// Views: each returns what goes on the page. The first argument is the id in the url, if any, the second its query.
+// each view gets the id and the query of the url
 const views = {
   async home() {
     const l = await get('/landing');
@@ -100,7 +104,7 @@ const views = {
   async labs(_, q) {
     const {items: categories} = await get('/categories');
     const list = el('div', {className: 'grid'});
-    // the filters live in the url, so a search can be shared and back works
+    // the filters are in the url, to share a search
     const f = el('form', {className: 'row'},
       el('input', {name: 'q', type: 'search', placeholder: 'Search labs', ariaLabel: 'Search labs', maxLength: 60, value: q.get('q') ?? ''}),
       select({name: 'category', ariaLabel: 'Category', value: q.get('category') ?? ''},
@@ -199,19 +203,19 @@ const views = {
       el('h2', {}, 'Password'),
       form({className: 'narrow'}, 'Change password', async v => {
         await call('PUT', '/me/password', v);
-        // all the devices are logged out, this one gets back in
+        // this device was logged out too
         await logIn('/auth/login', {login: u.username, password: v.new});
         toast('Password changed, other devices were logged out.');
         await show();
       },
         field('Current password', el('input', {name: 'old', type: 'password', autocomplete: 'current-password', required: true})),
-        field('New password, with a letter and a digit', el('input', {pattern: '(?=.*\\p{L})(?=.*\\p{Nd}).*', title: 'at least a letter and a digit', name: 'new', type: 'password', autocomplete: 'new-password', minLength: 8, required: true}))),
+        newPassword('new', 'New password, with a letter and a digit')),
       ...(u.role === 'admin' ? [] : [el('h2', {}, 'Delete account'),
-        el('p', {className: 'dim'}, 'Your progress and classes go with it. The labs you wrote stay, without your name.'),
+        dim('Your progress and classes go with it. The labs you wrote stay, without your name.'),
         form({className: 'narrow'}, 'Delete my account', async v => {
           if (!confirm('Delete your account for good?')) return;
           await call('DELETE', '/me', v);
-          token = null; // it's of nobody now, logout only has to clear the cookie
+          token = null; // logout only clears the cookie
           await call('POST', '/auth/logout');
           location.href = '/';
         }, field('Your password', el('input', {name: 'password', type: 'password', autocomplete: 'current-password', required: true})))])];
@@ -223,7 +227,7 @@ const views = {
       items.length ? el('div', {className: 'grid'}, ...items.map(c => el('a', {className: 'card', href: '#/classes/' + c.id},
         el('h3', {}, c.name), el('p', {}, c.description),
         el('div', {className: 'meta'}, el('span', {}, c.role === 'pending' ? 'waiting to be accepted' : c.role), el('span', {}, count(c.students, 'student'))))))
-        : el('p', {className: 'dim'}, 'You are not in a class yet.'),
+        : dim('You are not in a class yet.'),
       el('div', {className: 'cols'},
         el('section', {}, el('h2', {}, 'Join a class'),
           form({}, 'Join', async v => location.hash = '#/classes/' + (await call('POST', '/classrooms/join', v)).id,
@@ -235,7 +239,7 @@ const views = {
   async class(id) {
     const c = await get('/classrooms/' + id);
     const base = '/classrooms/' + id;
-    const head = [el('h1', {}, c.name), el('p', {className: 'dim'}, `by ${c.owner}`), md(c.description)];
+    const head = [el('h1', {}, c.name), dim(`by ${c.owner}`), md(c.description)];
     if (c.role === 'pending') return [...head, el('p', {}, 'A teacher has to accept you first.')];
     const labs = c.labs ?? [], members = c.members ?? [];
     const teaches = c.role === 'owner' || c.role === 'teacher';
@@ -249,7 +253,7 @@ const views = {
         l.status === 'published' ? link('#/labs/' + l.lab_id, l.title) : `${l.title} (${l.status})`, l.due_at ? date(l.due_at) : '',
         teaches ? `${l.finished} of ${c.students}` : `${l.done} of ${l.steps}`,
         teaches ? act('Remove', () => call('DELETE', `${base}/labs/${l.lab_id}`)) : '']))
-        : el('p', {className: 'dim'}, 'No labs yet.')];
+        : dim('No labs yet.')];
     if (!teaches) return [...out, el('p'), leave()];
 
     const found = el('datalist', {id: 'found'}), ids = new Map();
@@ -277,7 +281,7 @@ const views = {
         ...labs.map(l => {
           const n = done.get(m.user_id + ' ' + l.lab_id) ?? 0;
           return el('span', {className: n && n === l.steps ? 'ok' : n ? '' : 'dim'}, `${n}/${l.steps}`);
-        })])) : el('p', {className: 'dim'}, 'It shows up once there are students and labs.'),
+        })])) : dim('It shows up once there are students and labs.'),
       el('p', {}, link('/live', 'Watch their terminals live')),
 
       el('h2', {}, 'Members'),
@@ -347,7 +351,7 @@ const views = {
   register: (_, q) => account('Create an account', '/auth/register', q, link('#/login?' + q, 'I already have one'),
     field('Username', el('input', {name: 'username', autocomplete: 'username', required: true, pattern: '[A-Za-z0-9_]{3,20}', title: '3 to 20 letters, digits or _', autofocus: true})),
     field('Email', el('input', {name: 'email', type: 'email', autocomplete: 'email', required: true})),
-    field('Password, 8 characters or more with a letter and a digit', el('input', {pattern: '(?=.*\\p{L})(?=.*\\p{Nd}).*', title: 'at least a letter and a digit', name: 'password', type: 'password', autocomplete: 'new-password', minLength: 8, required: true}))),
+    newPassword('password', 'Password, 8 characters or more with a letter and a digit')),
 };
 
 const classFields = c => [
@@ -361,10 +365,10 @@ function profile(u, empty) {
     md(u.bio), el('h2', {}, 'Labs'),
     u.progress.length ? table(['Lab', 'Steps', 'Last step'], u.progress.map(p => [link('#/labs/' + p.lab_id, p.title),
       el('span', {className: p.completed ? 'ok' : ''}, el('meter', {max: p.steps, value: p.done}), ` ${p.done}/${p.steps}`), date(p.last_step_at)]))
-      : el('p', {className: 'dim'}, empty)];
+      : dim(empty)];
 }
 
-// Only paths of ours, a link to #/login must not send people somewhere else.
+// only our paths, no redirect to other sites
 const nextUrl = q => {
   const u = new URL(q.get('next') || '/#/labs', location.origin);
   return u.origin === location.origin ? u.href : '/';
@@ -379,7 +383,7 @@ async function logIn(path, body) {
 const account = (title, path, q, other, ...fields) => [el('h1', {}, title),
   form({className: 'narrow'}, title, async v => { await logIn(path, v); location.href = nextUrl(q); }, ...fields), el('p'), el('p', {}, other)];
 
-// The checks of a step, as in CheckRequest of the proto: kind -> label and fields.
+// checks from the proto: kind -> label and fields
 const kinds = {
   fileExists: ['a file or directory exists', {path: '/root/file'}],
   fileContains: ['a file contains', {path: '/root/file', substring: 'text'}],
@@ -413,7 +417,7 @@ function stepEditor(s) {
   const list = el('div');
   list.append(...(s.check_spec?.checks ?? [{fileExists: {}}]).map(checkEditor));
   const box = el('fieldset', {}, field('Step', title), field('Instructions', text), field('Hint', hint),
-    el('p', {className: 'dim'}, 'Passes when all of these are true:'), list,
+    dim('Passes when all of these are true:'), list,
     el('div', {className: 'row'}, button('Add a check', () => list.append(checkEditor({fileExists: {}}))),
       button('Up', () => box.previousElementSibling?.before(box)), button('Down', () => box.nextElementSibling?.after(box)),
       button('Delete the step', () => box.remove())));
@@ -421,7 +425,7 @@ function stepEditor(s) {
   return box;
 }
 
-// url -> view. members: only after login.
+// members: only after login
 const routes = [
   [/^\/?$/, 'home'], [/^\/labs$/, 'labs'], [/^\/labs\/(\d+)$/, 'lab'], [/^\/users\/(\w+)$/, 'user'], [/^\/login$/, 'login'], [/^\/register$/, 'register'],
   [/^\/mylabs$/, 'mylabs', 'members'], [/^\/edit(?:\/(\d+))?$/, 'edit', 'members'], [/^\/me$/, 'me', 'members'],

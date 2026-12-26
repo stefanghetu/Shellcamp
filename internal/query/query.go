@@ -1,4 +1,4 @@
-// Package query is sorting and keyset pagination, the same for every list.
+// Package query is sorting and keyset pagination.
 package query
 
 import (
@@ -20,8 +20,7 @@ const (
 	maxLimit     = 50
 )
 
-// Sort is one way to order a list. Key and Type go straight into the SQL, so they
-// are always constants in our code, a request only picks a sort by its name.
+// Sort is one order of a list. Key and Type go in the SQL, so they are always constants.
 type Sort struct {
 	Key  string // e.g. l.published_at, must not be null
 	Type string // e.g. timestamptz
@@ -36,7 +35,7 @@ type List struct {
 	after *cursor
 }
 
-// cursor is the last row of a page. The client gets it as an opaque token and sends it back.
+// cursor is the last row of a page
 type cursor struct {
 	Sort string `json:"s"`
 	Key  string `json:"k"`
@@ -45,7 +44,7 @@ type cursor struct {
 
 var errBadCursor = apperr.BadRequest("bad cursor")
 
-// Parse reads the list params, def is the sort used when there is none in the url.
+// Parse reads the list params, def is the default sort
 func Parse(v url.Values, sorts map[string]Sort, def string) (List, error) {
 	l := List{limit: defaultLimit, name: def}
 	if s := v.Get("limit"); s != "" {
@@ -82,8 +81,7 @@ type row[T any] struct {
 	CursorID  int64
 }
 
-// Fetch loads a page of db, which already has its table, joins and filters.
-// The id breaks ties, so no row is skipped or shown twice.
+// Fetch loads a page of db, which already has its filters. The id breaks ties.
 func Fetch[T any](db *gorm.DB, l List, id, columns string) (Page[T], error) {
 	cmp, dir := ">", "ASC"
 	if l.sort.Desc {
@@ -98,7 +96,7 @@ func Fetch[T any](db *gorm.DB, l List, id, columns string) (Page[T], error) {
 		Limit(l.limit + 1). // the extra row tells if there is a next page
 		Scan(&rows).Error
 	if err != nil {
-		// class 22 is bad data, here it can only be a cursor that somebody edited
+		// class 22 is bad data: an edited cursor
 		if pg := new(pgconn.PgError); l.after != nil && errors.As(err, &pg) && strings.HasPrefix(pg.Code, "22") {
 			err = errBadCursor
 		}
@@ -118,7 +116,7 @@ func Fetch[T any](db *gorm.DB, l List, id, columns string) (Page[T], error) {
 	return p, nil
 }
 
-// % and _ are wildcards for ILIKE, escape them so the search takes them literally
+// % and _ are wildcards for ILIKE
 var likeEscaper = strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`)
 
 // Contains is the ILIKE pattern for "has s in it"

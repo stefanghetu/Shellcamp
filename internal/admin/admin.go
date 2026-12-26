@@ -1,4 +1,4 @@
-// Package admin manages users, labs, categories and images. Every change ends up in the audit log.
+// Package admin manages users, labs, categories and images, with an audit log.
 package admin
 
 import (
@@ -28,7 +28,7 @@ type entry struct {
 	metadata                     map[string]any
 }
 
-// change runs f and writes the log in the same transaction, so there is never one without the other
+// change runs f and writes the log in one transaction
 func (s *Service) change(ctx context.Context, a policy.Actor, e entry, f func(tx *gorm.DB) error) error {
 	meta, err := json.Marshal(e.metadata)
 	if err != nil {
@@ -130,7 +130,7 @@ func (s *Service) labs(ctx context.Context, v url.Values) (query.Page[Lab], erro
 	return query.Fetch[Lab](db, l, "l.id", "l.id, l.slug, l.title, l.status, u.username AS author, l.updated_at")
 }
 
-// updateLab archives a lab or puts it back, the rest of the editing is on the lab routes
+// updateLab archives a lab or puts it back
 func (s *Service) updateLab(ctx context.Context, a policy.Actor, id int64, status string) error {
 	if status != "published" && status != "archived" {
 		return apperr.BadRequest("the status is published or archived")
@@ -208,36 +208,33 @@ type Handler struct{ s *Service }
 
 func NewHandler(s *Service) *Handler { return &Handler{s} }
 
-// Register puts the admin routes on g, the /api/v1 group
+// Register adds the routes to g
 func (h *Handler) Register(g *gin.RouterGroup) {
 	m := g.Group("/admin", policy.Admin)
-	m.GET("/users", func(c *gin.Context) {
-		out, err := h.s.users(c.Request.Context(), c.Request.URL.Query())
-		apperr.Answer(c, 200, out, err)
-	})
+	m.GET("/users", apperr.Do(200, func(c *gin.Context) (any, error) {
+		return h.s.users(c.Request.Context(), c.Request.URL.Query())
+	}))
 	m.PATCH("/users/:id", apperr.Body(204, func(c *gin.Context, in userChange) (any, error) {
 		return nil, h.s.updateUser(c.Request.Context(), policy.From(c), apperr.ID(c, "id"), in)
 	}))
-	m.GET("/labs", func(c *gin.Context) {
-		out, err := h.s.labs(c.Request.Context(), c.Request.URL.Query())
-		apperr.Answer(c, 200, out, err)
-	})
+	m.GET("/labs", apperr.Do(200, func(c *gin.Context) (any, error) {
+		return h.s.labs(c.Request.Context(), c.Request.URL.Query())
+	}))
 	m.PATCH("/labs/:id", status(h.s.updateLab))
 	m.POST("/categories", apperr.Body(201, func(c *gin.Context, in struct{ Slug, Name string }) (any, error) {
 		return gin.H{"slug": in.Slug}, h.s.addCategory(c.Request.Context(), policy.From(c), in.Slug, in.Name)
 	}))
-	m.GET("/images", func(c *gin.Context) {
+	m.GET("/images", apperr.Do(200, func(c *gin.Context) (any, error) {
 		out, err := h.s.images(c.Request.Context())
-		apperr.Answer(c, 200, gin.H{"items": out}, err)
-	})
+		return gin.H{"items": out}, err
+	}))
 	m.PATCH("/images/:id", status(h.s.updateImage))
-	m.GET("/audit", func(c *gin.Context) {
-		out, err := h.s.audit(c.Request.Context(), c.Request.URL.Query())
-		apperr.Answer(c, 200, out, err)
-	})
+	m.GET("/audit", apperr.Do(200, func(c *gin.Context) (any, error) {
+		return h.s.audit(c.Request.Context(), c.Request.URL.Query())
+	}))
 }
 
-// status is the handler of the two routes that only change a status
+// status is a route that only changes a status
 func status(f func(context.Context, policy.Actor, int64, string) error) gin.HandlerFunc {
 	return apperr.Body(204, func(c *gin.Context, in struct{ Status string }) (any, error) {
 		return nil, f(c.Request.Context(), policy.From(c), apperr.ID(c, "id"), in.Status)

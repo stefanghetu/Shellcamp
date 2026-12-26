@@ -1,4 +1,4 @@
-// Package policy says who may do what. Handlers ask here, so the rules stay in one place.
+// Package policy says who may do what.
 package policy
 
 import (
@@ -15,8 +15,7 @@ type Actor struct {
 
 func (a Actor) Guest() bool { return a.ID == 0 }
 
-// Owns is for things with one owner. Admins can do what the owner can;
-// owner is nil when the account was deleted.
+// Owns is true for the owner and admins. owner is nil when the account was deleted.
 func (a Actor) Owns(owner *int64) bool {
 	return a.Admin || owner != nil && !a.Guest() && *owner == a.ID
 }
@@ -25,14 +24,14 @@ const key = "actor"
 
 func Set(c *gin.Context, a Actor) { c.Set(key, a) }
 
-// From is the caller of this request, set by the auth middleware
+// From is the caller of this request
 func From(c *gin.Context) Actor {
 	v, _ := c.Get(key)
 	a, _ := v.(Actor)
 	return a
 }
 
-// Member lets in everyone who is logged in
+// Member lets in who is logged in
 func Member(c *gin.Context) {
 	if From(c).Guest() {
 		apperr.Answer(c, 0, nil, apperr.New(401, "log in first"))

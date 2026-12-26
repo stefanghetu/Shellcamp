@@ -13,7 +13,7 @@ import (
 
 type repo struct{ db *gorm.DB }
 
-// Card is a lab as the catalog shows it
+// Card is a lab in the catalog
 type Card struct {
 	ID               int64      `json:"id"`
 	Slug             string     `json:"slug"`
@@ -31,7 +31,7 @@ type Card struct {
 const cardColumns = `l.id, l.slug, l.title, l.summary, l.difficulty, l.estimated_minutes, l.status, l.starts_count, l.published_at,
 	c.slug AS category_slug, c.name AS category_name`
 
-// sorts of the catalog, each one has its index
+// sorts of the catalog, each has its index
 var sorts = map[string]query.Sort{
 	"newest":   {Key: "l.published_at", Type: "timestamptz", Desc: true},
 	"oldest":   {Key: "l.published_at", Type: "timestamptz"},
@@ -64,7 +64,7 @@ func (r repo) catalog(ctx context.Context, f filter, l query.List) (query.Page[C
 		db = db.Where("l.estimated_minutes <= ?", f.minutes)
 	}
 	if f.search != "" {
-		// whole words anywhere, a piece of the title, or a title close enough (typos)
+		// whole words, a piece of the title, or a typo of it
 		db = db.Where("(l.search_vec @@ websearch_to_tsquery('simple', ?) OR l.title ILIKE ? OR ? <% l.title)",
 			f.search, query.Contains(f.search), f.search)
 	}
@@ -92,13 +92,13 @@ type Step struct {
 	Title        string          `json:"title"`
 	Instructions string          `json:"instructions"`
 	Hint         string          `json:"hint"`
-	CheckSpec    json.RawMessage `json:"check_spec,omitempty" gorm:"type:jsonb"` // only the author sees it, it gives the answer away
+	CheckSpec    json.RawMessage `json:"check_spec,omitempty" gorm:"type:jsonb"` // only for the author
 	Completed    bool            `json:"completed" gorm:"->"`
 }
 
 func (Step) TableName() string { return "lab_steps" }
 
-// Lab is the whole lab, for its page and the editor
+// Lab is the whole lab
 type Lab struct {
 	Card
 	Description string  `json:"description"`
@@ -125,7 +125,7 @@ func (r repo) mine(ctx context.Context, userID int64, l query.List) (query.Page[
 	return query.Fetch[Card](r.labs(ctx).Where("l.author_id = ?", userID), l, "l.id", cardColumns)
 }
 
-// save writes the lab, and its steps in the order they come. id 0 is a new lab.
+// save writes the lab and its steps, id 0 is a new lab
 func (r repo) save(ctx context.Context, id, authorID int64, in Input) (int64, error) {
 	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var category int64
@@ -151,7 +151,7 @@ func (r repo) save(ctx context.Context, id, authorID int64, in Input) (int64, er
 	return id, err
 }
 
-// saveSteps updates the steps that have an id, so the progress of the students stays
+// saveSteps keeps the ids, the progress is tied to them
 func saveSteps(tx *gorm.DB, labID int64, steps []Step) error {
 	keep := []int64{0} // an empty NOT IN is always false
 	for _, s := range steps {

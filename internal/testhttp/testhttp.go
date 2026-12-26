@@ -1,4 +1,4 @@
-// Package testhttp calls the routes of one package in tests, as any user and without logging in.
+// Package testhttp calls the routes of one package in tests, as any user.
 package testhttp
 
 import (
@@ -28,7 +28,7 @@ func New(t *testing.T, admin int64, register func(*gin.RouterGroup)) Client {
 	return Client{t, r}
 }
 
-// Call fails the test on another status code. Body can be "", who 0 is a guest.
+// Call fails the test on another status code. who 0 is a guest.
 func (c Client) Call(code int, who int64, method, path, body string, out ...any) {
 	c.t.Helper()
 	req := httptest.NewRequest(method, path, strings.NewReader(body))

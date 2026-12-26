@@ -1,9 +1,9 @@
-// For all the pages: the api, the terminal of a session, and what makes elements.
+// Shared by all the pages.
 
-// The access token stays in memory. A page that has none, or an old one, gets it with the refresh cookie.
+// the access token, only in memory
 let token;
 
-// refresh runs in one tab at a time: each one uses up the cookie and sets the next.
+// one tab at a time, each refresh replaces the cookie
 const refresh = () => navigator.locks.request('refresh', async () => {
   const r = await fetch('/api/v1/auth/refresh', {method: 'POST'});
   if (!r.ok) return token = null;
@@ -23,7 +23,7 @@ async function call(method, path, body) {
   let r = await send();
   if (r.status === 401 && token) { // it lives 15 min
     const old = token;
-    token = null; // calls made at the same time wait for this refresh too
+    token = null; // other calls wait too
     ready = refresh();
     if (await ready && token !== old) r = await send();
   }
@@ -47,8 +47,7 @@ const el = (tag, props = {}, ...kids) => {
   return e;
 };
 
-// md shows the little markdown our labs use: paragraphs, lists, ``` blocks, `code` and **bold**.
-// It makes elements and never HTML, so what an author writes can't run anything.
+// md shows paragraphs, lists, ``` blocks, `code` and **bold**, never HTML.
 function md(text) {
   const inline = s => s.split(/(`[^`]+`|\*\*[^*]+\*\*)/).map((part, i) => {
     if (i % 2 === 0) return part;

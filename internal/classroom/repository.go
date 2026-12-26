@@ -12,7 +12,7 @@ import (
 
 type repo struct{ db *gorm.DB }
 
-// Classroom as the caller sees it. Role is owner, teacher, student, or pending while waiting to be accepted.
+// Classroom as the caller sees it. Role is owner, teacher, student or pending.
 type Classroom struct {
 	ID          int64     `json:"id"`
 	Name        string    `json:"name"`
@@ -48,7 +48,7 @@ type Member struct {
 	JoinedAt    time.Time `json:"joined_at"`
 }
 
-// view joins what the caller is in each classroom
+// view adds the role of the caller
 func (r repo) view(ctx context.Context, userID int64) *gorm.DB {
 	return r.db.WithContext(ctx).Table("classrooms c").Joins("JOIN users o ON o.id = c.owner_id").
 		Joins("LEFT JOIN classroom_members me ON me.classroom_id = c.id AND me.user_id = ?", userID).
@@ -98,7 +98,7 @@ func (r repo) labs(ctx context.Context, id, userID int64) ([]Lab, error) {
 	return out, err
 }
 
-// members, those who wait to be accepted first
+// members, the pending ones first
 func (r repo) members(ctx context.Context, id int64) ([]Member, error) {
 	out := []Member{}
 	err := r.db.WithContext(ctx).Table("classroom_members m").Joins("JOIN users u ON u.id = m.user_id").
@@ -107,7 +107,7 @@ func (r repo) members(ctx context.Context, id int64) ([]Member, error) {
 	return out, err
 }
 
-// join does nothing for someone who is already in, or waits
+// join does nothing for who is already in
 func (r repo) join(ctx context.Context, id, userID int64, status string) error {
 	return r.db.WithContext(ctx).Table("classroom_members").Clauses(clause.OnConflict{DoNothing: true}).
 		Create(map[string]any{"classroom_id": id, "user_id": userID, "status": status}).Error
@@ -129,7 +129,7 @@ func (r repo) removeMember(ctx context.Context, id, userID int64) error {
 	return res.Error
 }
 
-// assign gives a published lab, or moves its due date
+// assign gives a lab or moves its due date
 func (r repo) assign(ctx context.Context, id, labID int64, due *time.Time) error {
 	res := r.db.WithContext(ctx).Exec(`INSERT INTO classroom_labs (classroom_id, lab_id, due_at)
 		SELECT ?, id, ? FROM labs WHERE id = ? AND status = 'published'
@@ -151,7 +151,7 @@ type Score struct {
 	Done   int   `json:"done"`
 }
 
-// scores leave out the zeros, the page has the students and the labs already
+// scores leave out the zeros
 func (r repo) scores(ctx context.Context, id int64) ([]Score, error) {
 	out := []Score{}
 	err := r.db.WithContext(ctx).Raw(`

@@ -1,4 +1,4 @@
-// Package apperr is how handlers answer: a body on success, {"error": "..."} otherwise.
+// Package apperr is how handlers answer.
 package apperr
 
 import (
@@ -14,7 +14,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// Error is safe to show to the client, any other error becomes a plain 500
+// Error is shown to the client, any other error is a 500
 type Error struct {
 	Status  int
 	Message string
@@ -37,13 +37,13 @@ func Found(err error, what string) error {
 	return err
 }
 
-// Violates tells if err comes from this constraint, so the message can say what is wrong
+// Violates tells if err comes from this constraint
 func Violates(err error, constraint string) bool {
 	var pg *pgconn.PgError
 	return errors.As(err, &pg) && pg.ConstraintName == constraint
 }
 
-// Answer sends body, or err if there is one, and stops the handler chain
+// Answer sends body, or err if there is one
 func Answer(c *gin.Context, code int, body any, err error) {
 	if err == nil {
 		c.JSON(code, body)
@@ -65,7 +65,7 @@ func Answer(c *gin.Context, code int, body any, err error) {
 
 const maxBody = 1 << 20
 
-// Bind reads the json body into v. A field we don't know is an error, it's usually a typo.
+// Bind reads the json body into v, unknown fields are errors
 func Bind(c *gin.Context, v any) error {
 	d := json.NewDecoder(http.MaxBytesReader(c.Writer, c.Request.Body, maxBody))
 	d.DisallowUnknownFields()
@@ -85,20 +85,26 @@ func Bind(c *gin.Context, v any) error {
 	return nil
 }
 
-// Body is a route that gets json: f runs with the body, and what it returns is the answer
-func Body[In any](code int, f func(*gin.Context, In) (any, error)) gin.HandlerFunc {
+// Do is a route that answers with what f returns
+func Do(code int, f func(*gin.Context) (any, error)) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		var in In
-		var out any
-		err := Bind(c, &in)
-		if err == nil {
-			out, err = f(c, in)
-		}
+		out, err := f(c)
 		Answer(c, code, out, err)
 	}
 }
 
-// ID reads a numeric path param. Anything else is 0, no row has it so it ends up as a 404.
+// Body is Do with a json body
+func Body[In any](code int, f func(*gin.Context, In) (any, error)) gin.HandlerFunc {
+	return Do(code, func(c *gin.Context) (any, error) {
+		var in In
+		if err := Bind(c, &in); err != nil {
+			return nil, err
+		}
+		return f(c, in)
+	})
+}
+
+// ID reads a numeric path param, or 0, which no row has
 func ID(c *gin.Context, name string) int64 {
 	id, _ := strconv.ParseInt(c.Param(name), 10, 64)
 	return id
