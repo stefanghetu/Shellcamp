@@ -191,6 +191,7 @@ const views = {
         toast('Saved.');
         await show();
       },
+        field('Email', el('input', {name: 'email', type: 'email', value: u.email, required: true})),
         field('Display name', el('input', {name: 'display_name', value: u.display_name, maxLength: 60})),
         field('About you', el('textarea', {name: 'bio', value: u.bio, maxLength: 1000})),
         field('Avatar, an https link', el('input', {name: 'avatar_url', type: 'url', value: u.avatar_url ?? ''})),
@@ -204,7 +205,16 @@ const views = {
         await show();
       },
         field('Current password', el('input', {name: 'old', type: 'password', autocomplete: 'current-password', required: true})),
-        field('New password', el('input', {name: 'new', type: 'password', autocomplete: 'new-password', minLength: 8, required: true})))];
+        field('New password, with a letter and a digit', el('input', {pattern: '(?=.*\\p{L})(?=.*\\p{Nd}).*', title: 'at least a letter and a digit', name: 'new', type: 'password', autocomplete: 'new-password', minLength: 8, required: true}))),
+      ...(u.role === 'admin' ? [] : [el('h2', {}, 'Delete account'),
+        el('p', {className: 'dim'}, 'Your progress and classes go with it. The labs you wrote stay, without your name.'),
+        form({className: 'narrow'}, 'Delete my account', async v => {
+          if (!confirm('Delete your account for good?')) return;
+          await call('DELETE', '/me', v);
+          token = null; // it's of nobody now, logout only has to clear the cookie
+          await call('POST', '/auth/logout');
+          location.href = '/';
+        }, field('Your password', el('input', {name: 'password', type: 'password', autocomplete: 'current-password', required: true})))])];
   },
 
   async classes() {
@@ -337,7 +347,7 @@ const views = {
   register: (_, q) => account('Create an account', '/auth/register', q, link('#/login?' + q, 'I already have one'),
     field('Username', el('input', {name: 'username', autocomplete: 'username', required: true, pattern: '[A-Za-z0-9_]{3,20}', title: '3 to 20 letters, digits or _', autofocus: true})),
     field('Email', el('input', {name: 'email', type: 'email', autocomplete: 'email', required: true})),
-    field('Password, at least 8 characters', el('input', {name: 'password', type: 'password', autocomplete: 'new-password', minLength: 8, required: true}))),
+    field('Password, 8 characters or more with a letter and a digit', el('input', {pattern: '(?=.*\\p{L})(?=.*\\p{Nd}).*', title: 'at least a letter and a digit', name: 'password', type: 'password', autocomplete: 'new-password', minLength: 8, required: true}))),
 };
 
 const classFields = c => [

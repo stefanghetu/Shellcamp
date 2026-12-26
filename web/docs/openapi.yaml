@@ -43,6 +43,7 @@ paths:
               schema: {$ref: '#/components/schemas/Login'}
         '400': {$ref: '#/components/responses/400'}
         '409': {$ref: '#/components/responses/409'}
+        '429': {$ref: '#/components/responses/429'}
   /auth/login:
     post:
       tags: [auth]
@@ -67,6 +68,7 @@ paths:
         '400': {$ref: '#/components/responses/400'}
         '401': {$ref: '#/components/responses/401'}
         '403': {$ref: '#/components/responses/403'}
+        '429': {$ref: '#/components/responses/429'}
   /auth/refresh:
     post:
       tags: [auth]
@@ -442,6 +444,7 @@ paths:
             schema:
               type: object
               properties:
+                email: {type: string}
                 display_name: {type: string}
                 bio: {type: string}
                 avatar_url: {type: string}
@@ -453,7 +456,26 @@ paths:
             application/json:
               schema: {$ref: '#/components/schemas/Me'}
         '400': {$ref: '#/components/responses/400'}
+        '409': {$ref: '#/components/responses/409'}
         '401': {$ref: '#/components/responses/401'}
+    delete:
+      tags: [users]
+      summary: Delete the account
+      description: "Not for admins. The labs of the user stay, without an author."
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                password: {type: string}
+      responses:
+        '204': {description: Done}
+        '400': {$ref: '#/components/responses/400'}
+        '401': {$ref: '#/components/responses/401'}
+        '403': {$ref: '#/components/responses/403'}
+        '409': {$ref: '#/components/responses/409'}
   /me/password:
     put:
       tags: [users]
@@ -835,7 +857,7 @@ components:
     '403': {description: "Not allowed", content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     '404': {description: "Not found, or not the caller's to see", content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     '409': {description: "Clashes with something that is there", content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
-    '429': {description: "Too fast, wait a second", content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
+    '429': {description: "Too many tries, wait and try again", content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     '502': {description: "The sandbox did not answer", content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
     '503': {description: "The sandboxes or the database are down, try again later", content: {application/json: {schema: {$ref: '#/components/schemas/Error'}}}}
   schemas:

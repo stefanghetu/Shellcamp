@@ -71,7 +71,7 @@ sc check s1 '{"checks":[{"portListening":{"port":80}}]}'
 sc rm s1
 ```
 
-The site: `make api` next to the daemon and a seeded database, open http://localhost:8080. `make demo` adds made-up users, labs and classes, everybody's password is `shellcamp`. `-dev-user` makes every request without a token that user, only on a loopback `-addr`; without it you have to log in. `-image` replaces the image of every lab. Behind a real name, list it in `-host`: other Host headers are refused.
+The site: `make api` next to the daemon and a seeded database, open http://localhost:8080. `make demo` adds made-up users, labs and classes, everybody's password is `shellcamp1`. `-dev-user` makes every request without a token that user, only on a loopback `-addr`; without it you have to log in. `-image` replaces the image of every lab. Behind a real name, list it in `-host`: other Host headers are refused.
 
 `/live` lists the sessions running now, to watch read-only: all of them for an admin, who can also stop them, those of their classes for a teacher.
 
