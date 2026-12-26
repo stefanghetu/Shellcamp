@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"unicode/utf8"
 
@@ -188,4 +189,10 @@ func (s *Service) delete(ctx context.Context, a policy.Actor, id int64) error {
 		err = apperr.Conflict("you already tried this draft in a session, it has to stay")
 	}
 	return err
+}
+
+// Newest are the last n published labs
+func (s *Service) Newest(ctx context.Context, n int) ([]Card, error) {
+	page, err := s.catalog(ctx, url.Values{"limit": {strconv.Itoa(n)}})
+	return page.Items, err
 }
