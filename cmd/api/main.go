@@ -18,6 +18,7 @@ import (
 
 	"github.com/ursus161/shellcamp/internal/api"
 	"github.com/ursus161/shellcamp/internal/db"
+	"github.com/ursus161/shellcamp/internal/lab"
 	"github.com/ursus161/shellcamp/internal/session"
 	pb "github.com/ursus161/shellcamp/proto/shellcamp"
 	"github.com/ursus161/shellcamp/web/player"
@@ -65,7 +66,9 @@ func main() {
 		sessions.Profile = pb.Profile_PROFILE_SYSLAB
 	}
 	go sessions.Run()
-	handler := api.Handler(strings.Split(*hosts, ","), player.Pages, session.NewHandler(sessions, who).Register)
+	handler := api.Handler(strings.Split(*hosts, ","), player.Pages,
+		session.NewHandler(sessions, who).Register,
+		lab.NewHandler(lab.NewService(gdb)).Register)
 	log.Printf("listening on %s, daemon %s", *addr, *socket)
 	log.Fatal(http.ListenAndServe(*addr, handler))
 }
