@@ -66,7 +66,7 @@ sc check s1 '{"checks":[{"portListening":{"port":80}}]}'
 sc rm s1
 ```
 
-Browser terminal: `make api` next to the daemon and a seeded database, open http://localhost:8080/play. There is no login yet: `-dev-user` makes every request that user, only on a loopback `-addr`; without it the session routes answer 401. `-image` replaces the image of every lab. Behind a real name, list it in `-host`: other Host headers are refused.
+Browser terminal: `make api` next to the daemon and a seeded database, open http://localhost:8080/play. `-dev-user` makes every request without a token that user, only on a loopback `-addr`; without it you have to log in. `-image` replaces the image of every lab. Behind a real name, list it in `-host`: other Host headers are refused.
 
 `/live` lists the sessions running now, to watch read-only: all of them for an admin, who can also stop them, those of their classes for a teacher.
 
