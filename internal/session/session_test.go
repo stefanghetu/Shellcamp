@@ -323,7 +323,11 @@ func TestAccess(t *testing.T) {
 	w.call(404, tess, "GET", "/sessions/"+w.start(ann, pub))   // not a lab of the classroom
 	w.call(404, tess, "GET", "/sessions/"+w.start(bob, class)) // not a student of it
 	w.start(tess, class)
-	w.exec("INSERT INTO classroom_members (classroom_id, user_id) VALUES (1, 2)") // now bob is
+	w.exec("INSERT INTO classroom_members (classroom_id, user_id, status) VALUES (1, 2, 'pending')")
+	if n := len(w.call(200, carl, "GET", "/sessions").Sessions); n != 0 { // still waits to be accepted
+		t.Fatalf("carl sees %d sessions, want 0", n)
+	}
+	w.exec("UPDATE classroom_members SET status = 'accepted' WHERE user_id = 2") // now bob is
 	w.call(401, guest, "GET", "/sessions")
 	for who, want := range map[int]string{root: "tess bob ann", tess: "bob", carl: "bob", bob: ""} {
 		var got []string

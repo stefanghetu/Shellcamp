@@ -53,7 +53,7 @@ func (r repo) images(ctx context.Context, id int64) (out []string, err error) {
 // claim inserts s, or changes it to the user's live session.
 func (r repo) claim(ctx context.Context, s *Session) (created bool, err error) {
 	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		// the unique index is per user and lab, one session per user needs a lock
+		// the lock makes a double click wait and find the first session, not fail on the unique index
 		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtextextended('session of user ' || ?::bigint, 0))", s.UserID).Error; err != nil {
 			return err
 		}
@@ -134,8 +134,8 @@ func taught(teacherID int64) func(*gorm.DB) *gorm.DB {
 		return db.Where(`EXISTS (
 			SELECT 1 FROM classroom_labs cl
 			JOIN classrooms cr ON cr.id = cl.classroom_id
-			JOIN classroom_members st ON st.classroom_id = cr.id AND st.user_id = s.user_id
-			LEFT JOIN classroom_members t ON t.classroom_id = cr.id AND t.user_id = ? AND t.role = 'teacher'
+			JOIN classroom_members st ON st.classroom_id = cr.id AND st.user_id = s.user_id AND st.status = 'accepted'
+			LEFT JOIN classroom_members t ON t.classroom_id = cr.id AND t.user_id = ? AND t.role = 'teacher' AND t.status = 'accepted'
 			WHERE cl.lab_id = s.lab_id AND (cr.owner_id = ? OR t.user_id IS NOT NULL))`, teacherID, teacherID)
 	}
 }
