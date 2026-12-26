@@ -16,11 +16,13 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 
+	"github.com/ursus161/shellcamp/internal/admin"
 	"github.com/ursus161/shellcamp/internal/api"
 	"github.com/ursus161/shellcamp/internal/auth"
 	"github.com/ursus161/shellcamp/internal/classroom"
 	"github.com/ursus161/shellcamp/internal/db"
 	"github.com/ursus161/shellcamp/internal/lab"
+	"github.com/ursus161/shellcamp/internal/landing"
 	"github.com/ursus161/shellcamp/internal/policy"
 	"github.com/ursus161/shellcamp/internal/session"
 	"github.com/ursus161/shellcamp/internal/user"
@@ -69,12 +71,15 @@ func main() {
 		sessions.Profile = pb.Profile_PROFILE_SYSLAB
 	}
 	go sessions.Run()
+	labs := lab.NewService(gdb)
 	handler := api.Handler(strings.Split(*hosts, ","), player.Pages, users.Middleware,
 		users.Register,
 		session.NewHandler(sessions, who).Register,
-		lab.NewHandler(lab.NewService(gdb)).Register,
+		lab.NewHandler(labs).Register,
+		landing.NewHandler(gdb, labs).Register,
 		user.NewHandler(user.NewService(gdb)).Register,
-		classroom.NewHandler(classroom.NewService(gdb)).Register)
+		classroom.NewHandler(classroom.NewService(gdb)).Register,
+		admin.NewHandler(admin.NewService(gdb)).Register)
 	log.Printf("listening on %s, daemon %s", *addr, *socket)
 	log.Fatal(http.ListenAndServe(*addr, handler))
 }
