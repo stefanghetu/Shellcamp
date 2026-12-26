@@ -8,6 +8,7 @@ import (
 	"gorm.io/gorm/clause"
 
 	"github.com/ursus161/shellcamp/internal/apperr"
+	"github.com/ursus161/shellcamp/internal/policy"
 )
 
 type repo struct{ db *gorm.DB }
@@ -129,11 +130,14 @@ func (r repo) removeMember(ctx context.Context, id, userID int64) error {
 	return res.Error
 }
 
-// assign gives a published lab, or moves its due date
-func (r repo) assign(ctx context.Context, id, labID int64, due *time.Time) error {
+// assign gives a published lab, or moves its due date. A private one is given by its author,
+// or anybody in a class with it could pass it on.
+func (r repo) assign(ctx context.Context, a policy.Actor, id, labID int64, due *time.Time) error {
 	res := r.db.WithContext(ctx).Exec(`INSERT INTO classroom_labs (classroom_id, lab_id, due_at)
-		SELECT ?, id, ? FROM labs WHERE id = ? AND status = 'published'
-		ON CONFLICT (classroom_id, lab_id) DO UPDATE SET due_at = excluded.due_at`, id, due, labID)
+		SELECT ?, l.id, ? FROM labs l WHERE l.id = ? AND l.status = 'published'
+			AND (l.visibility <> 'private' OR ? OR l.author_id = ? OR EXISTS (
+				SELECT 1 FROM classroom_labs cl WHERE cl.classroom_id = ? AND cl.lab_id = l.id))
+		ON CONFLICT (classroom_id, lab_id) DO UPDATE SET due_at = excluded.due_at`, id, due, labID, a.Admin, a.ID, id)
 	if res.Error == nil && res.RowsAffected == 0 {
 		return apperr.NotFound("lab")
 	}
