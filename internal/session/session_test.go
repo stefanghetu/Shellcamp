@@ -107,7 +107,7 @@ func serve(t *testing.T, db *gorm.DB, d *daemon.Server) *world {
 		return a
 	}
 	gin.SetMode(gin.TestMode)
-	srv := httptest.NewServer(api.Handler([]string{"127.0.0.1"}, nil, NewHandler(s, who).Register))
+	srv := httptest.NewServer(api.Handler([]string{"127.0.0.1"}, nil, func(*gin.Context) {}, NewHandler(s, who).Register))
 	t.Cleanup(srv.Close)
 	return &world{t, nil, d, s, srv.URL}
 }
