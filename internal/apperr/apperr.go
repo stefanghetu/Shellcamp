@@ -7,6 +7,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"strconv"
 
 	"github.com/gin-gonic/gin"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -52,7 +53,9 @@ func Answer(c *gin.Context, code int, body any, err error) {
 	if !errors.As(err, &e) {
 		log.Printf("%s %s: %v", c.Request.Method, c.FullPath(), err)
 		e = &Error{http.StatusInternalServerError, "something went wrong"}
-		if down := new(pgconn.ConnectError); errors.As(err, &down) {
+		if pg := new(pgconn.PgError); errors.As(err, &pg) && pg.Code == "22021" { // postgres text can't have a \x00
+			e = &Error{http.StatusBadRequest, "there is a character that is not text"}
+		} else if down := new(pgconn.ConnectError); errors.As(err, &down) {
 			c.Header("Retry-After", "30")
 			e = &Error{http.StatusServiceUnavailable, "the database is down, try again later"}
 		}
@@ -93,4 +96,10 @@ func Body[In any](code int, f func(*gin.Context, In) (any, error)) gin.HandlerFu
 		}
 		Answer(c, code, out, err)
 	}
+}
+
+// ID reads a numeric path param. Anything else is 0, no row has it so it ends up as a 404.
+func ID(c *gin.Context, name string) int64 {
+	id, _ := strconv.ParseInt(c.Param(name), 10, 64)
+	return id
 }
