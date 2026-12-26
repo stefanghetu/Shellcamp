@@ -141,8 +141,8 @@ INSERT INTO practice (category, difficulty, minutes, title, task, hint, source) 
      '[ "$(bash /root/motd.sh | wc -l)" = 3 ] && grep -q "<<" /root/motd.sh');
 
 INSERT INTO labs (slug, title, summary, category_id, image_id, author_id, difficulty, estimated_minutes, status, published_at, updated_at)
-SELECT 'practice-' || replace(lower(p.title), ' ', '-'), p.title, p.task, c.id, i.id, u.id, p.difficulty, p.minutes, 'published',
-       now() - p.n * interval '37 hours', now() - p.n * interval '37 hours'
+SELECT 'practice-' || replace(lower(p.title), ' ', '-'), p.title, p.task, c.id, i.id, u.id, p.difficulty, p.minutes, CASE WHEN p.n > 28 THEN 'pending' ELSE 'published' END, --two for the admin to approve
+       CASE WHEN p.n > 28 THEN NULL ELSE now() - p.n * interval '37 hours' END, now() - p.n * interval '37 hours'
 FROM practice p
 JOIN categories c ON c.slug = p.category
 JOIN images i ON i.slug = 'ubuntu-base' AND i.version = '24.04'
