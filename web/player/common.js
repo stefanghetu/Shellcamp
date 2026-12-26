@@ -1,4 +1,4 @@
-// For both pages: the api, and the terminal of a session.
+// For all the pages: the api, the terminal of a session, and what makes elements.
 
 // The access token stays in memory. A page that has none, or an old one, gets it with the refresh cookie.
 let token;
@@ -46,3 +46,23 @@ const el = (tag, props = {}, ...kids) => {
   e.append(...kids);
   return e;
 };
+
+// md shows the little markdown our labs use: paragraphs, lists, ``` blocks, `code` and **bold**.
+// It makes elements and never HTML, so what an author writes can't run anything.
+function md(text) {
+  const inline = s => s.split(/(`[^`]+`|\*\*[^*]+\*\*)/).map((part, i) => {
+    if (i % 2 === 0) return part;
+    if (part[0] === '`') return el('code', {}, part.slice(1, -1));
+    return el('b', {}, part.slice(2, -2));
+  });
+  const out = el('div', {className: 'md'});
+  for (const [i, part] of text.split(/^```.*\n([\s\S]*?)^```$/m).entries()) {
+    if (i % 2) out.append(el('pre', {}, part));
+    else for (const block of part.split(/\n{2,}/).filter(b => b.trim())) {
+      const lines = block.trim().split('\n');
+      if (lines.every(l => /^[-*] /.test(l))) out.append(el('ul', {}, ...lines.map(l => el('li', {}, ...inline(l.slice(2))))));
+      else out.append(el('p', {}, ...inline(block)));
+    }
+  }
+  return out;
+}

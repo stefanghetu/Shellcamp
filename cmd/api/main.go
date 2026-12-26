@@ -5,6 +5,7 @@ import (
 	"context"
 	"flag"
 	"log"
+	"maps"
 	"net/http"
 	"net/netip"
 	"os"
@@ -28,6 +29,7 @@ import (
 	"github.com/ursus161/shellcamp/internal/user"
 	pb "github.com/ursus161/shellcamp/proto/shellcamp"
 	"github.com/ursus161/shellcamp/web/player"
+	"github.com/ursus161/shellcamp/web/site"
 )
 
 func main() {
@@ -72,7 +74,9 @@ func main() {
 	}
 	go sessions.Run()
 	labs := lab.NewService(gdb)
-	handler := api.Handler(strings.Split(*hosts, ","), player.Pages, users.Middleware,
+	pages := maps.Clone(player.Pages)
+	maps.Copy(pages, site.Pages)
+	handler := api.Handler(strings.Split(*hosts, ","), pages, users.Middleware,
 		users.Register,
 		session.NewHandler(sessions, who).Register,
 		lab.NewHandler(labs).Register,
