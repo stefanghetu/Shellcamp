@@ -1,0 +1,181 @@
+// Package user is the account of the caller and the profiles.
+package user
+
+import (
+	"context"
+	"net/url"
+	"strings"
+	"time"
+
+	"github.com/gin-gonic/gin"
+	"golang.org/x/crypto/bcrypt"
+	"gorm.io/gorm"
+
+	"github.com/ursus161/shellcamp/internal/apperr"
+	"github.com/ursus161/shellcamp/internal/auth"
+	"github.com/ursus161/shellcamp/internal/policy"
+)
+
+// Profile of a private account has only the names, for others
+type Profile struct {
+	ID          int64      `json:"-"`
+	Username    string     `json:"username"`
+	DisplayName string     `json:"display_name"`
+	Visibility  string     `json:"visibility"`
+	Bio         string     `json:"bio"`
+	AvatarURL   *string    `json:"avatar_url"`
+	Role        string     `json:"role"`
+	CreatedAt   *time.Time `json:"created_at,omitempty"`
+	Progress    []Progress `json:"progress" gorm:"-"` // labs with at least one step done
+}
+
+type Progress struct {
+	LabID     int64     `json:"lab_id"`
+	Title     string    `json:"title"`
+	Done      int       `json:"done"`
+	Steps     int       `json:"steps"`
+	LastStep  time.Time `json:"last_step_at"`
+	Completed bool      `json:"completed"`
+}
+
+type Me struct {
+	Profile
+	ID    int64  `json:"id"`
+	Email string `json:"email"`
+}
+
+type repo struct{ db *gorm.DB }
+
+func (r repo) find(ctx context.Context, cond string, arg any) (m struct {
+	Profile
+	Email string
+}, err error) {
+	err = r.db.WithContext(ctx).Table("users").Where(cond, arg).Take(&m).Error
+	return m, apperr.Found(err, "user")
+}
+
+func (r repo) progress(ctx context.Context, userID int64) ([]Progress, error) {
+	out := []Progress{}
+	err := r.db.WithContext(ctx).Raw(`
+		SELECT l.id AS lab_id, l.title, count(d.id) AS done, count(*) AS steps,
+			max(d.completed_at) AS last_step, count(d.id) = count(*) AS completed
+		FROM labs l
+		JOIN lab_steps s ON s.lab_id = l.id
+		LEFT JOIN step_completions d ON d.step_id = s.id AND d.user_id = ?
+		WHERE l.status <> 'draft' AND l.id IN (
+			SELECT s.lab_id FROM step_completions d JOIN lab_steps s ON s.id = d.step_id WHERE d.user_id = ?)
+		GROUP BY l.id ORDER BY last_step DESC`, userID, userID).Scan(&out).Error
+	return out, err
+}
+
+type Service struct{ repo repo }
+
+func NewService(db *gorm.DB) *Service { return &Service{repo{db}} }
+
+func (s *Service) profile(ctx context.Context, a policy.Actor, username string) (Profile, error) {
+	m, err := s.repo.find(ctx, "username = ? AND banned_at IS NULL", strings.ToLower(username))
+	if err != nil {
+		return Profile{}, err
+	}
+	if m.Visibility == "private" && !a.Owns(&m.ID) {
+		return Profile{Username: m.Username, DisplayName: m.DisplayName, Visibility: m.Visibility, Progress: []Progress{}}, nil
+	}
+	m.Progress, err = s.repo.progress(ctx, m.ID)
+	return m.Profile, err
+}
+
+func (s *Service) me(ctx context.Context, a policy.Actor) (Me, error) {
+	m, err := s.repo.find(ctx, "id = ?", a.ID)
+	if err == nil {
+		m.Progress, err = s.repo.progress(ctx, a.ID)
+	}
+	return Me{m.Profile, a.ID, m.Email}, err
+}
+
+// Changes has only what the client sent, the rest stays nil
+type Changes struct {
+	DisplayName *string `json:"display_name"`
+	Bio         *string `json:"bio"`
+	AvatarURL   *string `json:"avatar_url"` // "" removes it
+	Visibility  *string `json:"visibility"`
+}
+
+func (s *Service) update(ctx context.Context, a policy.Actor, ch Changes) (Me, error) {
+	set := map[string]any{"updated_at": time.Now()}
+	if v := ch.DisplayName; v != nil {
+		if len(*v) > 60 {
+			return Me{}, apperr.BadRequest("the display name is too long")
+		}
+		set["display_name"] = strings.TrimSpace(*v)
+	}
+	if v := ch.Bio; v != nil {
+		if len(*v) > 1000 {
+			return Me{}, apperr.BadRequest("the bio is too long")
+		}
+		set["bio"] = *v
+	}
+	if v := ch.AvatarURL; v != nil {
+		if u, err := url.Parse(*v); *v != "" && (err != nil || u.Scheme != "https" || u.Host == "" || len(*v) > 500) {
+			return Me{}, apperr.BadRequest("the avatar must be an https link")
+		}
+		set["avatar_url"] = gorm.Expr("nullif(?, '')", *v)
+	}
+	if v := ch.Visibility; v != nil {
+		if *v != "public" && *v != "private" {
+			return Me{}, apperr.BadRequest("the visibility is public or private")
+		}
+		set["visibility"] = *v
+	}
+	if err := s.repo.db.WithContext(ctx).Table("users").Where("id = ?", a.ID).Updates(set).Error; err != nil {
+		return Me{}, err
+	}
+	return s.me(ctx, a)
+}
+
+// password changes it and logs out the other devices, this page included once its access token expires
+func (s *Service) password(ctx context.Context, a policy.Actor, old, next string) error {
+	if err := auth.CheckPassword(next); err != nil {
+		return err
+	}
+	db := s.repo.db.WithContext(ctx)
+	var hash string
+	if err := db.Table("users").Select("password_hash").Where("id = ?", a.ID).Take(&hash).Error; err != nil {
+		return err
+	}
+	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(old)) != nil {
+		return apperr.Forbidden("the current password is wrong")
+	}
+	b, err := bcrypt.GenerateFromPassword([]byte(next), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Table("users").Where("id = ?", a.ID).Updates(map[string]any{"password_hash": string(b), "updated_at": time.Now()}).Error; err != nil {
+			return err
+		}
+		return tx.Exec("DELETE FROM refresh_tokens WHERE user_id = ?", a.ID).Error
+	})
+}
+
+type Handler struct{ s *Service }
+
+func NewHandler(s *Service) *Handler { return &Handler{s} }
+
+// Register puts the user routes on g, the /api/v1 group
+func (h *Handler) Register(g *gin.RouterGroup) {
+	g.GET("/users/:username", func(c *gin.Context) {
+		p, err := h.s.profile(c.Request.Context(), policy.From(c), c.Param("username"))
+		apperr.Answer(c, 200, p, err)
+	})
+	m := g.Group("/me", policy.Member)
+	m.GET("", func(c *gin.Context) {
+		me, err := h.s.me(c.Request.Context(), policy.From(c))
+		apperr.Answer(c, 200, me, err)
+	})
+	m.PATCH("", apperr.Body(200, func(c *gin.Context, ch Changes) (any, error) {
+		return h.s.update(c.Request.Context(), policy.From(c), ch)
+	}))
+	m.PUT("/password", apperr.Body(204, func(c *gin.Context, in struct{ Old, New string }) (any, error) {
+		return nil, h.s.password(c.Request.Context(), policy.From(c), in.Old, in.New)
+	}))
+}

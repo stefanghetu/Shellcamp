@@ -22,6 +22,7 @@ import (
 	"github.com/ursus161/shellcamp/internal/lab"
 	"github.com/ursus161/shellcamp/internal/policy"
 	"github.com/ursus161/shellcamp/internal/session"
+	"github.com/ursus161/shellcamp/internal/user"
 	pb "github.com/ursus161/shellcamp/proto/shellcamp"
 	"github.com/ursus161/shellcamp/web/player"
 )
@@ -70,7 +71,8 @@ func main() {
 	handler := api.Handler(strings.Split(*hosts, ","), player.Pages, users.Middleware,
 		users.Register,
 		session.NewHandler(sessions, who).Register,
-		lab.NewHandler(lab.NewService(gdb)).Register)
+		lab.NewHandler(lab.NewService(gdb)).Register,
+		user.NewHandler(user.NewService(gdb)).Register)
 	log.Printf("listening on %s, daemon %s", *addr, *socket)
 	log.Fatal(http.ListenAndServe(*addr, handler))
 }
