@@ -68,7 +68,7 @@ func New(images, state, init, cgroup string) (*Driver, error) {
 	if err := os.MkdirAll(d.parent, 0o755); err != nil {
 		return nil, err
 	}
-	// enable controllers; the daemon must not live in a cgroup that enables them (see README).
+	// enable controllers; the daemon must not live in a cgroup that enables them (see SANDBOX.md).
 	for _, p := range []string{filepath.Dir(d.parent), d.parent} {
 		if err := os.WriteFile(filepath.Join(p, "cgroup.subtree_control"), []byte(controllers), 0o644); err != nil {
 			return nil, err
@@ -139,7 +139,7 @@ func (d *Driver) rootfs(image string) (string, error) {
 		return "", err
 	}
 	if st, _ := fi.Sys().(*syscall.Stat_t); !fi.IsDir() || st == nil || st.Uid != hostID {
-		return "", fmt.Errorf("native: %s must be a directory owned by uid %d, see README", dir, hostID)
+		return "", fmt.Errorf("native: %s must be a directory owned by uid %d, see IMAGES.md", dir, hostID)
 	}
 	return dir, nil
 }
