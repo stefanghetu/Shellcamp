@@ -18,6 +18,7 @@ import (
 
 	"github.com/ursus161/shellcamp/internal/api"
 	"github.com/ursus161/shellcamp/internal/auth"
+	"github.com/ursus161/shellcamp/internal/classroom"
 	"github.com/ursus161/shellcamp/internal/db"
 	"github.com/ursus161/shellcamp/internal/lab"
 	"github.com/ursus161/shellcamp/internal/policy"
@@ -72,7 +73,8 @@ func main() {
 		users.Register,
 		session.NewHandler(sessions, who).Register,
 		lab.NewHandler(lab.NewService(gdb)).Register,
-		user.NewHandler(user.NewService(gdb)).Register)
+		user.NewHandler(user.NewService(gdb)).Register,
+		classroom.NewHandler(classroom.NewService(gdb)).Register)
 	log.Printf("listening on %s, daemon %s", *addr, *socket)
 	log.Fatal(http.ListenAndServe(*addr, handler))
 }
