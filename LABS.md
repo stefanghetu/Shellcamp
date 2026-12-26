@@ -2,7 +2,7 @@
 
 A lab is a short text and a list of steps. Each step asks for one thing and has checks that look at the sandbox to see if it was done.
 
-Write it in **My labs > Write a lab**. It starts as a draft that only you and admins see. Start it, solve it, then publish it. Labs that come with the project are in `seed/seed.sql` and `labs/runtime.sql`.
+Write it in **My labs > Write a lab**. It starts as a draft that only you and admins see. Start it, solve it, then publish it. Unlisted labs open only with their link, private ones only for you and the classes you give them to. Labs that come with the project are in `seed/seed.sql` and `labs/runtime.sql`.
 
 ## Steps
 

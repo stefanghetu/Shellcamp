@@ -925,6 +925,7 @@ components:
         difficulty: {type: string, enum: [beginner, intermediate, advanced]}
         estimated_minutes: {type: integer}
         status: {type: string, enum: [draft, published, archived]}
+        visibility: {type: string, enum: [public, unlisted, private]}
         starts_count: {type: integer}
         published_at: {type: [string, 'null'], format: date-time}
         category_slug: {type: string}
@@ -940,6 +941,7 @@ components:
         difficulty: {type: string, enum: [beginner, intermediate, advanced]}
         estimated_minutes: {type: integer}
         status: {type: string, enum: [draft, published, archived]}
+        visibility: {type: string, enum: [public, unlisted, private]}
         starts_count: {type: integer}
         published_at: {type: [string, 'null'], format: date-time}
         category_slug: {type: string}
@@ -968,6 +970,7 @@ components:
         image_id: {type: integer}
         difficulty: {type: string, enum: [beginner, intermediate, advanced]}
         estimated_minutes: {type: integer}
+        visibility: {type: string, enum: [public, unlisted, private]}
         steps: {type: array, items: {$ref: '#/components/schemas/StepInput'}}
     StepInput:
       type: object

@@ -202,6 +202,9 @@ func TestStart(t *testing.T) {
 	w.start(ann, draft)
 	w.start(root, draft)
 
+	w.exec("UPDATE labs SET visibility = 'private' WHERE id = 1")
+	w.call(404, bob, "POST", "/labs/1/sessions")
+	w.exec("UPDATE labs SET visibility = 'unlisted' WHERE id = 1")
 	r := w.call(201, bob, "POST", "/labs/1/sessions")
 	if r.Location != "/api/v1/sessions/"+r.ID || r.State != "running" || r.LabSlug != "pub" || r.Username != "bob" || len(r.Steps) != 4 {
 		t.Fatalf("created %+v", r)

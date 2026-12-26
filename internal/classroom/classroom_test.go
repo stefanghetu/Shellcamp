@@ -61,6 +61,9 @@ func TestClassroom(t *testing.T) {
 
 	c.Call(403, ann, "PUT", "/classrooms/1/labs/1", `{}`)
 	c.Call(404, carl, "PUT", "/classrooms/1/labs/2", `{}`) // a draft
+	db.Exec("UPDATE labs SET visibility = 'private' WHERE id = 1")
+	c.Call(404, carl, "PUT", "/classrooms/1/labs/1", `{}`) // private and not his
+	db.Exec("UPDATE labs SET author_id = 2 WHERE id = 1")
 	c.Call(204, carl, "PUT", "/classrooms/1/labs/1", `{}`)
 	c.Call(204, carl, "PUT", "/classrooms/1/labs/1", `{"due_at": "2030-01-01T00:00:00Z"}`)
 

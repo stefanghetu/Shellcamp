@@ -43,7 +43,7 @@ func (h *Handler) get(ctx context.Context) (Landing, error) {
 	}
 	var l Landing
 	err := h.db.WithContext(ctx).Raw(`SELECT
-		(SELECT count(*) FROM labs WHERE status = 'published') AS labs,
+		(SELECT count(*) FROM labs WHERE status = 'published' AND visibility = 'public') AS labs,
 		(SELECT count(*) FROM users WHERE banned_at IS NULL) AS users,
 		(SELECT count(*) FROM step_completions) AS steps_done,
 		(SELECT count(*) FROM sessions WHERE state = 'running') AS live_sessions`).Scan(&l).Error
