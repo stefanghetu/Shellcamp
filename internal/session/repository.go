@@ -37,7 +37,7 @@ func (r repo) lab(ctx context.Context, a Actor, id int64) (l struct {
 }, err error) {
 	err = r.db.WithContext(ctx).Table("labs l").Joins("JOIN images i ON i.id = l.image_id").
 		Select("l.image_id, i.status = 'ready' AS ready").
-		Where("l.id = ? AND (l.status = 'published' OR l.status = 'draft' AND (? OR l.author_id = ?))", id, a.Admin, a.ID).Take(&l).Error
+		Where("l.id = ? AND (l.status = 'published' OR l.status IN ('draft', 'pending') AND (? OR l.author_id = ?))", id, a.Admin, a.ID).Take(&l).Error
 	return l, found(err, "lab")
 }
 

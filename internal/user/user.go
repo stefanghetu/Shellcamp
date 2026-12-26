@@ -73,7 +73,7 @@ func (r repo) progress(ctx context.Context, userID int64) ([]Progress, error) {
 		FROM labs l
 		JOIN lab_steps s ON s.lab_id = l.id
 		LEFT JOIN step_completions d ON d.step_id = s.id AND d.user_id = ?
-		WHERE l.status <> 'draft' AND l.id IN (
+		WHERE l.status NOT IN ('draft', 'pending') AND l.id IN (
 			SELECT s.lab_id FROM step_completions d JOIN lab_steps s ON s.id = d.step_id WHERE d.user_id = ?)
 		GROUP BY l.id ORDER BY last_step DESC`, userID, userID).Scan(&out).Error
 	return out, err

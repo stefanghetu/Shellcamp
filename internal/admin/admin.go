@@ -132,17 +132,25 @@ func (s *Service) labs(ctx context.Context, v url.Values) (query.Page[Lab], erro
 	if q := strings.TrimSpace(v.Get("q")); q != "" {
 		db = db.Where("l.title ILIKE ?", query.Contains(q))
 	}
+	if st := v.Get("status"); st != "" {
+		db = db.Where("l.status = ?", st)
+	}
 	return query.Fetch[Lab](db, l, "l.id", "l.id, l.slug, l.title, l.status, u.username AS author, l.updated_at")
 }
 
 // updateLab archives a lab or puts it back
 func (s *Service) updateLab(ctx context.Context, a policy.Actor, id int64, status string) error {
-	if status != "published" && status != "archived" {
-		return apperr.BadRequest("the status is published or archived")
+	// what each can be set from: draft refuses what its author asked to publish
+	from := map[string][]string{"published": {"pending", "published", "archived"}, "archived": {"published", "archived"}, "draft": {"pending"}}[status]
+	if from == nil {
+		return apperr.BadRequest("the status is published, archived or draft")
+	}
+	set := map[string]any{"status": status, "locked": status == "archived", "updated_at": time.Now()}
+	if status == "published" {
+		set["published_at"] = gorm.Expr("coalesce(published_at, now())")
 	}
 	return s.change(ctx, a, entry{"lab.update", "lab", strconv.FormatInt(id, 10), map[string]any{"status": status}}, func(tx *gorm.DB) error {
-		// drafts are not ours to publish
-		return updateOne(tx.Where("status <> 'draft'"), "labs", id, map[string]any{"status": status, "locked": status == "archived", "updated_at": time.Now()}, "lab")
+		return updateOne(tx.Where("status IN ?", from), "labs", id, set, "lab")
 	})
 }
 

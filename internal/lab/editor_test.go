@@ -63,7 +63,13 @@ func TestEditor(t *testing.T) {
 		call(code, who, "GET", path, "")
 	}
 	call(404, bob, "PUT", path, body("one", ""))
-	l = call(200, ana, "POST", path+"/publish", "")
+	if l = call(200, ana, "POST", path+"/publish", ""); l.Status != "pending" || l.PublishedAt != nil {
+		t.Fatalf("published without an admin: %+v", l)
+	}
+	call(404, bob, "GET", path, "")
+	call(409, ana, "POST", path+"/archive", "")
+	call(409, ana, "PUT", path, body("one", "")) // it needs a step to be approved
+	l = call(200, root, "POST", path+"/publish", "")
 	if l.PublishedAt == nil {
 		t.Fatal("no publish date")
 	}

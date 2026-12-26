@@ -83,6 +83,10 @@ const labCard = l => el('a', {className: 'card', href: '#/labs/' + l.id},
 const difficulties = ['beginner', 'intermediate', 'advanced'].map(d => [d, d]);
 
 // each view gets the id and the query of the url
+// approve has what an admin answers to an author who asked to publish
+const approve = l => el('span', {className: 'row'}, ...[['Approve', 'published'], ['Refuse', 'draft']].map(([text, status]) =>
+  act(text, () => call('PATCH', '/admin/labs/' + l.id, {status}))));
+
 const views = {
   async home() {
     const l = await get('/landing');
@@ -127,16 +131,18 @@ const views = {
     return [
       el('h1', {}, l.title),
       el('p', {className: 'meta'}, l.category_name, el('span', {}, l.difficulty), el('span', {}, `about ${l.estimated_minutes} min`),
-        l.author ? el('span', {}, 'by ', link('#/users/' + l.author, l.author)) : '', l.status === 'published' ? '' : el('span', {className: 'bad'}, l.locked ? 'archived by an admin' : l.status)),
+        l.author ? el('span', {}, 'by ', link('#/users/' + l.author, l.author)) : '', l.status === 'published' ? '' : el('span', {className: 'bad'}, l.locked ? 'archived by an admin' : l.status === 'pending' ? 'waiting for an admin to approve it' : l.status)),
       md(l.description || l.summary),
       el('div', {className: 'row'},
         !me ? link('#/login?next=' + encodeURIComponent('/#/labs/' + l.id), 'Log in to start', 'main')
           : l.status !== 'archived' && l.steps.length ? link('/play?lab=' + l.id, 'Start the lab', 'main') : '',
         l.can_edit ? link('#/edit/' + l.id, 'Edit') : '',
-        l.can_edit && l.status !== 'published' && (!l.locked || me.role === 'admin') ? act('Publish', () => call('POST', `/labs/${l.id}/publish`)) : '',
+        l.status === 'pending' ? (me.role === 'admin' ? approve(l) : '')
+          : l.can_edit && l.status !== 'published' && (!l.locked || me.role === 'admin')
+            ? act(l.status === 'draft' && me.role !== 'admin' ? 'Ask to publish' : 'Publish', () => call('POST', `/labs/${l.id}/publish`)) : '',
         l.can_edit && l.status === 'published' ? act('Archive', () => call('POST', `/labs/${l.id}/archive`)) : '',
-        l.can_edit && l.status === 'draft' ? button('Delete', async () => {
-          if (!confirm('Delete this draft?')) return;
+        l.can_edit && ['draft', 'pending'].includes(l.status) ? button('Delete', async () => {
+          if (!confirm('Delete this lab?')) return;
           await call('DELETE', '/labs/' + l.id);
           location.hash = '#/mylabs';
         }) : ''),
@@ -324,16 +330,16 @@ const views = {
       const more = await pages(path, t.querySelector('tbody'), 'Nothing here.', x => el('tr', {}, ...draw(x).map(c => el('td', {}, c ?? ''))));
       return [t, more];
     };
-    const query = 'q=' + encodeURIComponent(q.get('q') ?? '');
+    const query = new URLSearchParams({q: q.get('q') ?? '', status: q.get('status') ?? ''});
     const body = {
       users: async () => [search(), ...await list('/admin/users?' + query, ['User', 'Email', 'Since', 'Role', ''], u => [
         link('#/users/' + u.username, u.username), u.email, date(u.created_at), u.banned_at ? el('span', {className: 'bad'}, 'banned') : u.role,
         u.id === me.id ? '' : el('div', {className: 'row'},
           set(u.role === 'admin' ? 'Make member' : 'Make admin', '/admin/users/' + u.id, {role: u.role === 'admin' ? 'member' : 'admin'}),
           set(u.banned_at ? 'Unban' : 'Ban', '/admin/users/' + u.id, {banned: !u.banned_at}), del('/admin/users/' + u.id, u.username))])],
-      labs: async () => [search(), ...await list('/admin/labs?' + query, ['Lab', 'Author', 'Changed', 'Status', ''], l => [
+      labs: async () => [el('div', {className: 'row'}, search(), link('#/admin/labs?status=pending', 'waiting for approval')), ...await list('/admin/labs?' + query, ['Lab', 'Author', 'Changed', 'Status', ''], l => [
         link('#/labs/' + l.id, l.title), l.author, date(l.updated_at), l.status,
-        el('div', {className: 'row'}, l.status === 'draft' ? '' : set(l.status === 'archived' ? 'Publish' : 'Archive', '/admin/labs/' + l.id, {status: l.status === 'archived' ? 'published' : 'archived'}),
+        el('div', {className: 'row'}, l.status === 'draft' ? '' : l.status === 'pending' ? approve(l) : set(l.status === 'archived' ? 'Publish' : 'Archive', '/admin/labs/' + l.id, {status: l.status === 'archived' ? 'published' : 'archived'}),
           del('/admin/labs/' + l.id, l.title + ' and the progress of everyone on it (Archive keeps that)'))])],
       images: async () => [table(['Image', 'On top of', 'Labs', 'Status', ''], (await get('/admin/images')).items.map(i => [
         `${i.slug}:${i.version}`, i.base, i.labs, i.status,

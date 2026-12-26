@@ -44,7 +44,17 @@ func TestAdmin(t *testing.T) {
 	c.Call(204, root, "PATCH", "/admin/users/1", `{"banned": false, "role": "admin"}`)
 
 	var labs query.Page[Lab]
-	c.Call(404, root, "PATCH", "/admin/labs/2", `{"status": "published"}`)
+	c.Call(404, root, "PATCH", "/admin/labs/2", `{"status": "published"}`) // nobody asked to publish it
+	db.Exec("UPDATE labs SET status = 'pending' WHERE id = 2")
+	c.Call(404, root, "PATCH", "/admin/labs/2", `{"status": "archived"}`)
+	c.Call(204, root, "PATCH", "/admin/labs/2", `{"status": "draft"}`)
+	c.Call(404, root, "PATCH", "/admin/labs/1", `{"status": "draft"}`)
+	db.Exec("UPDATE labs SET status = 'pending' WHERE id = 2")
+	c.Call(200, root, "GET", "/admin/labs?status=pending", "", &labs)
+	if len(labs.Items) != 1 || labs.Items[0].Slug != "two" {
+		t.Fatalf("pending = %+v", labs)
+	}
+	c.Call(204, root, "PATCH", "/admin/labs/2", `{"status": "published"}`)
 	c.Call(204, root, "PATCH", "/admin/labs/1", `{"status": "archived"}`)
 	c.Call(200, root, "GET", "/admin/labs?q=one", "", &labs)
 	if len(labs.Items) != 1 || labs.Items[0].Slug != "one" {
@@ -79,7 +89,7 @@ func TestAdmin(t *testing.T) {
 	// only what worked is in the log
 	var log query.Page[AuditEntry]
 	c.Call(200, root, "GET", "/admin/audit", "", &log)
-	want := []string{"category.delete", "lab.delete", "image.update", "category.create", "lab.update", "user.update", "user.update"}
+	want := []string{"category.delete", "lab.delete", "image.update", "category.create", "lab.update", "lab.update", "lab.update", "user.update", "user.update"}
 	if len(log.Items) != len(want) {
 		t.Fatalf("log = %+v", log)
 	}
@@ -88,7 +98,7 @@ func TestAdmin(t *testing.T) {
 			t.Errorf("log %d = %+v, want %s", i, e, want[i])
 		}
 	}
-	if m := string(log.Items[6].Metadata); m != `{"banned": true}` && m != `{"banned":true}` {
+	if m := string(log.Items[8].Metadata); m != `{"banned": true}` && m != `{"banned":true}` {
 		t.Errorf("metadata = %s", m)
 	}
 }
