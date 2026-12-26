@@ -15,6 +15,7 @@ import (
 // Handler serves the given hosts only, with the pages and /api/v1 routes. who finds the caller of a route.
 func Handler(hosts []string, pages map[string][]byte, who gin.HandlerFunc, register ...func(*gin.RouterGroup)) http.Handler {
 	r := gin.Default()
+	r.SetTrustedProxies([]string{"127.0.0.1", "::1"}) // or anyone could make up an X-Forwarded-For
 	// blocks DNS rebinding, where a foreign page's Origin matches its Host.
 	r.Use(func(c *gin.Context) {
 		u := url.URL{Host: c.Request.Host} // Hostname drops the port and the [] of IPv6

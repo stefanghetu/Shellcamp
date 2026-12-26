@@ -15,7 +15,7 @@ import (
 	"github.com/ursus161/shellcamp/internal/auth"
 )
 
-const demoPassword = "shellcamp"
+const demoPassword = "shellcamp1"
 
 func main() {
 	log.SetFlags(0)
@@ -72,7 +72,7 @@ func setPassword(ctx context.Context, conn *pgx.Conn, who, password string) erro
 	if err := auth.CheckPassword(password); err != nil {
 		return err
 	}
-	hash, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	hash, err := bcrypt.GenerateFromPassword([]byte(password), auth.Cost)
 	if err != nil {
 		return err
 	}

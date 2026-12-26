@@ -14,7 +14,7 @@ func TestProfile(t *testing.T) {
 	db := testdb.New(t)
 	hash, _ := bcrypt.GenerateFromPassword([]byte("old password"), bcrypt.MinCost)
 	if err := db.Exec(`
-		INSERT INTO users (username, email, password_hash) VALUES ('ana', 'a@x', '` + string(hash) + `'), ('bob', 'b@x', '!'), ('root', 'r@x', '!');
+		INSERT INTO users (username, email, password_hash) VALUES ('ana', 'a@x', '` + string(hash) + `'), ('bob', 'b@x', '!'), ('root', 'r@x.com', '!');
 		INSERT INTO categories (slug, name) VALUES ('basics', 'Basics');
 		INSERT INTO images (slug, version, rootfs_path) VALUES ('alpine', '1', '/');
 		INSERT INTO labs (slug, title, category_id, image_id, status, published_at) VALUES
@@ -41,6 +41,13 @@ func TestProfile(t *testing.T) {
 		t.Fatalf("me = %+v", me)
 	}
 
+	c.Call(409, ana, "PATCH", "/me", `{"email": "R@x.com"}`)
+	c.Call(400, ana, "PATCH", "/me", `{"email": "nope"}`)
+	c.Call(200, ana, "PATCH", "/me", `{"email": "Ana@New.com"}`, &me)
+	if me.Email != "ana@new.com" {
+		t.Fatalf("email = %s", me.Email)
+	}
+
 	for who, bio := range map[int64]string{guest: "", bob: "", ana: "hi", root: "hi"} {
 		var p map[string]any
 		c.Call(200, who, "GET", "/users/Ana", "", &p)
@@ -54,12 +61,18 @@ func TestProfile(t *testing.T) {
 	db.Exec("UPDATE users SET banned_at = now() WHERE id = 2")
 	c.Call(404, guest, "GET", "/users/bob", "")
 
-	c.Call(403, ana, "PUT", "/me/password", `{"old": "wrong password", "new": "new password"}`)
+	c.Call(403, ana, "PUT", "/me/password", `{"old": "wrong password", "new": "new password 1"}`)
 	c.Call(400, ana, "PUT", "/me/password", `{"old": "old password", "new": "short"}`)
-	c.Call(204, ana, "PUT", "/me/password", `{"old": "old password", "new": "new password"}`)
-	c.Call(403, ana, "PUT", "/me/password", `{"old": "old password", "new": "new password"}`)
+	c.Call(204, ana, "PUT", "/me/password", `{"old": "old password", "new": "new password 1"}`)
+	c.Call(403, ana, "PUT", "/me/password", `{"old": "old password", "new": "new password 1"}`)
+	c.Call(400, ana, "PUT", "/me/password", `{"old": "new password 1", "new": "only letters"}`)
 	var tokens int64
 	if db.Table("refresh_tokens").Count(&tokens); tokens != 0 {
 		t.Error("the other devices are still logged in")
 	}
+
+	c.Call(409, root, "DELETE", "/me", `{"password": "x"}`)
+	c.Call(403, ana, "DELETE", "/me", `{"password": "old password"}`)
+	c.Call(204, ana, "DELETE", "/me", `{"password": "new password 1"}`)
+	c.Call(404, guest, "GET", "/users/ana", "")
 }

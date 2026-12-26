@@ -94,6 +94,7 @@ func (s *Service) me(ctx context.Context, a policy.Actor) (Me, error) {
 
 // Changes has only what the client sent, the rest stays nil
 type Changes struct {
+	Email       *string `json:"email"`
 	DisplayName *string `json:"display_name"`
 	Bio         *string `json:"bio"`
 	AvatarURL   *string `json:"avatar_url"` // "" removes it
@@ -102,6 +103,13 @@ type Changes struct {
 
 func (s *Service) update(ctx context.Context, a policy.Actor, ch Changes) (Me, error) {
 	set := map[string]any{"updated_at": time.Now()}
+	if v := ch.Email; v != nil {
+		email, err := auth.CleanEmail(*v)
+		if err != nil {
+			return Me{}, err
+		}
+		set["email"] = email
+	}
 	if v := ch.DisplayName; v != nil {
 		if len(*v) > 60 {
 			return Me{}, apperr.BadRequest("the display name is too long")
@@ -126,10 +134,38 @@ func (s *Service) update(ctx context.Context, a policy.Actor, ch Changes) (Me, e
 		}
 		set["visibility"] = *v
 	}
-	if err := s.repo.db.WithContext(ctx).Table("users").Where("id = ?", a.ID).Updates(set).Error; err != nil {
+	err := s.repo.db.WithContext(ctx).Table("users").Where("id = ?", a.ID).Updates(set).Error
+	if apperr.Violates(err, "users_email_key") {
+		err = apperr.Conflict("there is already an account with this email")
+	}
+	if err != nil {
 		return Me{}, err
 	}
 	return s.me(ctx, a)
+}
+
+// confirm asks for the password again, a stolen access token is not enough for the big changes
+func (s *Service) confirm(ctx context.Context, a policy.Actor, password string) error {
+	var hash string
+	if err := s.repo.db.WithContext(ctx).Table("users").Select("password_hash").Where("id = ?", a.ID).Take(&hash).Error; err != nil {
+		return err
+	}
+	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(password)) != nil {
+		return apperr.Forbidden("the current password is wrong")
+	}
+	return nil
+}
+
+// delete takes everything of the user with it, but not their labs. An open sandbox
+// has no row anymore, so the session package stops it in its next round.
+func (s *Service) delete(ctx context.Context, a policy.Actor, password string) error {
+	if a.Admin {
+		return apperr.Conflict("an admin can't be deleted, ask another admin to make you a member first")
+	}
+	if err := s.confirm(ctx, a, password); err != nil {
+		return err
+	}
+	return s.repo.db.WithContext(ctx).Exec("DELETE FROM users WHERE id = ?", a.ID).Error
 }
 
 // password changes it and logs out the other devices, this page included once its access token expires
@@ -137,15 +173,11 @@ func (s *Service) password(ctx context.Context, a policy.Actor, old, next string
 	if err := auth.CheckPassword(next); err != nil {
 		return err
 	}
-	db := s.repo.db.WithContext(ctx)
-	var hash string
-	if err := db.Table("users").Select("password_hash").Where("id = ?", a.ID).Take(&hash).Error; err != nil {
+	if err := s.confirm(ctx, a, old); err != nil {
 		return err
 	}
-	if bcrypt.CompareHashAndPassword([]byte(hash), []byte(old)) != nil {
-		return apperr.Forbidden("the current password is wrong")
-	}
-	b, err := bcrypt.GenerateFromPassword([]byte(next), bcrypt.DefaultCost)
+	db := s.repo.db.WithContext(ctx)
+	b, err := bcrypt.GenerateFromPassword([]byte(next), auth.Cost)
 	if err != nil {
 		return err
 	}
@@ -174,6 +206,9 @@ func (h *Handler) Register(g *gin.RouterGroup) {
 	})
 	m.PATCH("", apperr.Body(200, func(c *gin.Context, ch Changes) (any, error) {
 		return h.s.update(c.Request.Context(), policy.From(c), ch)
+	}))
+	m.DELETE("", apperr.Body(204, func(c *gin.Context, in struct{ Password string }) (any, error) {
+		return nil, h.s.delete(c.Request.Context(), policy.From(c), in.Password)
 	}))
 	m.PUT("/password", apperr.Body(204, func(c *gin.Context, in struct{ Old, New string }) (any, error) {
 		return nil, h.s.password(c.Request.Context(), policy.From(c), in.Old, in.New)

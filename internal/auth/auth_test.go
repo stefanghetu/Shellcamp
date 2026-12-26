@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
@@ -65,7 +66,7 @@ func (w world) call(code int, method, path, body, access, cookieValue string) (o
 	return out
 }
 
-const ana = `{"username": "Ana", "email": "Ana@Example.com", "password": "correct horse"}`
+const ana = `{"username": "Ana", "email": "Ana@Example.com", "password": "correct horse 1"}`
 
 func TestLogin(t *testing.T) {
 	w := setup(t)
@@ -74,24 +75,41 @@ func TestLogin(t *testing.T) {
 	}
 	for body, code := range map[string]int{
 		ana: 409,
-		`{"username": "ana2", "email": "ANA@example.com", "password": "correct horse"}`:                409,
-		`{"username": "a b", "email": "b@example.com", "password": "correct horse"}`:                   400,
-		`{"username": "bob", "email": "bob", "password": "correct horse"}`:                             400,
-		`{"username": "bob", "email": "b@example.com", "password": "short"}`:                           400,
-		`{"username": "bob", "email": "b@example.com", "password": "correct horse", "role": "admin"}`:  400,
-		`{"username": "bob", "email": "b@example.com", "password": "` + strings.Repeat("x", 73) + `"}`: 400,
+		`{"username": "ana2", "email": "ANA@example.com", "password": "correct horse 1"}`:               409,
+		`{"username": "a b", "email": "b@example.com", "password": "correct horse 1"}`:                  400,
+		`{"username": "bob", "email": "bob", "password": "correct horse 1"}`:                            400,
+		`{"username": "bob", "email": "b@example.com", "password": "only letters"}`:                     400,
+		`{"username": "bob", "email": "b@example.com", "password": "short"}`:                            400,
+		`{"username": "bob", "email": "b@example.com", "password": "correct horse 1", "role": "admin"}`: 400,
+		`{"username": "bob", "email": "b@example.com", "password": "` + strings.Repeat("x1", 37) + `"}`: 400,
 		``:   400,
 		`[]`: 400,
 	} {
 		w.call(code, "POST", "/auth/register", body, "", "")
 	}
-	w.call(200, "POST", "/auth/login", `{"login": "ANA", "password": "correct horse"}`, "", "")
-	w.call(200, "POST", "/auth/login", `{"login": "ana@example.COM", "password": "correct horse"}`, "", "")
+	w.call(200, "POST", "/auth/login", `{"login": "ANA", "password": "correct horse 1"}`, "", "")
+	w.call(200, "POST", "/auth/login", `{"login": "ana@example.COM", "password": "correct horse 1"}`, "", "")
 	w.call(401, "POST", "/auth/login", `{"login": "ana", "password": "wrong horse"}`, "", "")
-	w.call(401, "POST", "/auth/login", `{"login": "nobody", "password": "correct horse"}`, "", "")
+	w.call(401, "POST", "/auth/login", `{"login": "nobody", "password": "correct horse 1"}`, "", "")
 	// the admin of the seed has no password
 	w.db.Exec("INSERT INTO users (username, email, password_hash) VALUES ('seeded', 's@x', '!')")
 	w.call(401, "POST", "/auth/login", `{"login": "seeded", "password": "!"}`, "", "")
+}
+
+func TestLimit(t *testing.T) {
+	w := setup(t)
+	w.call(201, "POST", "/auth/register", ana, "", "")
+	good := `{"login": "ana", "password": "correct horse 1"}`
+	for range maxLogins + 5 {
+		w.call(200, "POST", "/auth/login", good, "", "") // these don't count
+	}
+	for range maxLogins {
+		w.call(401, "POST", "/auth/login", `{"login": "ana", "password": "guess"}`, "", "")
+	}
+	w.call(429, "POST", "/auth/login", good, "", "")
+	w.call(401, "POST", "/auth/login", `{"login": "bob", "password": "guess"}`, "", "")
+	w.s.limit.since = time.Now().Add(-2 * limitWindow)
+	w.call(200, "POST", "/auth/login", good, "", "")
 }
 
 func TestAccess(t *testing.T) {
@@ -113,7 +131,7 @@ func TestAccess(t *testing.T) {
 	w.db.Exec("UPDATE users SET banned_at = now()")
 	w.call(403, "GET", "/member", "", a.AccessToken, "")
 	w.call(403, "POST", "/auth/refresh", "", "", a.cookie)
-	w.call(403, "POST", "/auth/login", `{"login": "ana", "password": "correct horse"}`, "", "")
+	w.call(403, "POST", "/auth/login", `{"login": "ana", "password": "correct horse 1"}`, "", "")
 }
 
 func TestRefresh(t *testing.T) {
@@ -131,12 +149,12 @@ func TestRefresh(t *testing.T) {
 	w.call(401, "POST", "/auth/refresh", "", "", first)
 	w.call(401, "POST", "/auth/refresh", "", "", second.cookie)
 
-	c := w.call(200, "POST", "/auth/login", `{"login": "ana", "password": "correct horse"}`, "", "").cookie
+	c := w.call(200, "POST", "/auth/login", `{"login": "ana", "password": "correct horse 1"}`, "", "").cookie
 	w.call(204, "POST", "/auth/logout", "", "", c)
 	w.call(401, "POST", "/auth/refresh", "", "", c)
 	w.call(401, "POST", "/auth/refresh", "", "", "")
 
-	c = w.call(200, "POST", "/auth/login", `{"login": "ana", "password": "correct horse"}`, "", "").cookie
+	c = w.call(200, "POST", "/auth/login", `{"login": "ana", "password": "correct horse 1"}`, "", "").cookie
 	w.db.Exec("UPDATE refresh_tokens SET expires_at = now()")
 	w.call(401, "POST", "/auth/refresh", "", "", c)
 }
