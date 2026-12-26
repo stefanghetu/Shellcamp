@@ -27,7 +27,12 @@ func (s *Service) catalog(ctx context.Context, v url.Values) (query.Page[Card], 
 	if err != nil {
 		return query.Page[Card]{}, err
 	}
-	f := filter{v.Get("category"), v.Get("difficulty"), strings.TrimSpace(v.Get("q"))}
+	f := filter{category: v.Get("category"), difficulty: v.Get("difficulty"), search: strings.TrimSpace(v.Get("q"))}
+	if m := v.Get("minutes"); m != "" {
+		if f.minutes, err = strconv.Atoi(m); err != nil || f.minutes < 1 || f.minutes > 600 {
+			return query.Page[Card]{}, apperr.BadRequest("minutes must be between 1 and 600")
+		}
+	}
 	if len(f.search) > 100 || !utf8.ValidString(f.search) || strings.ContainsRune(f.search, 0) {
 		return query.Page[Card]{}, apperr.BadRequest("the search is too long or not text")
 	}
@@ -191,8 +196,11 @@ func (s *Service) delete(ctx context.Context, a policy.Actor, id int64) error {
 	return err
 }
 
-// Newest are the last n published labs
-func (s *Service) Newest(ctx context.Context, n int) ([]Card, error) {
-	page, err := s.catalog(ctx, url.Values{"limit": {strconv.Itoa(n)}})
+// First are the first n labs of the catalog in one of its sorts, for the landing page
+func (s *Service) First(ctx context.Context, sort string, n int) ([]Card, error) {
+	page, err := s.catalog(ctx, url.Values{"sort": {sort}, "limit": {strconv.Itoa(n)}})
 	return page.Items, err
 }
+
+// Categories are all of them, with how many labs each has
+func (s *Service) Categories(ctx context.Context) ([]Category, error) { return s.repo.categories(ctx) }
