@@ -1,7 +1,4 @@
-// Package auth is register, login and the tokens that say who the caller is.
-//
-// The access token is a JWT that lives 15 minutes, sent in the Authorization header. The refresh
-// token is in a cookie that only the auth routes get, and every refresh replaces it.
+// Package auth is register, login and the tokens: a short JWT, and a refresh token in a cookie.
 package auth
 
 import (
@@ -25,7 +22,7 @@ type Handler struct {
 
 func NewHandler(s *Service) *Handler { return &Handler{s: s} }
 
-// Middleware finds the actor. No token means a guest, a bad one is refused so the page knows to refresh.
+// Middleware finds the actor. No token is a guest, a bad one is refused.
 func (h *Handler) Middleware(c *gin.Context) {
 	access, ok := strings.CutPrefix(c.GetHeader("Authorization"), "Bearer ")
 	if !ok {
@@ -40,7 +37,7 @@ func (h *Handler) Middleware(c *gin.Context) {
 	policy.Set(c, a)
 }
 
-// Register puts the auth routes on g, the /api/v1 group
+// Register adds the routes to g
 func (h *Handler) Register(g *gin.RouterGroup) {
 	g.POST("/auth/register", apperr.Body(201, func(c *gin.Context, in struct{ Username, Email, Password string }) (any, error) {
 		sess, err := h.s.register(c.Request.Context(), c.ClientIP(), in.Username, in.Email, in.Password)
@@ -73,7 +70,7 @@ func (h *Handler) Register(g *gin.RouterGroup) {
 	})
 }
 
-// withCookie puts the refresh token in the cookie if there is a new session
+// withCookie sets the cookie of a new session
 func withCookie(c *gin.Context, s session, err error) (session, error) {
 	if err == nil {
 		setCookie(c, s.refresh, int(refreshLife/time.Second))
@@ -81,12 +78,12 @@ func withCookie(c *gin.Context, s session, err error) (session, error) {
 	return s, err
 }
 
-// SameSite=Strict keeps other sites from refreshing or logging out for the user
+// SameSite=Strict keeps other sites from using it
 func setCookie(c *gin.Context, value string, maxAge int) {
 	http.SetCookie(c.Writer, &http.Cookie{
 		Name: cookie, Value: value, MaxAge: maxAge, Path: "/api/v1/auth",
 		HttpOnly: true, SameSite: http.SameSiteStrictMode,
-		// plain http is only for localhost, a proxy in front says when it's https
+		// plain http is only for localhost
 		Secure: c.Request.TLS != nil || c.GetHeader("X-Forwarded-Proto") == "https",
 	})
 }

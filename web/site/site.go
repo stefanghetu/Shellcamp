@@ -1,4 +1,4 @@
-// Package site embeds the pages around the terminal: catalog, labs, editor, classes, profiles, admin.
+// Package site embeds the pages around the terminal.
 package site
 
 import _ "embed"

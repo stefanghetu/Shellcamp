@@ -1,5 +1,4 @@
---made-up data to try the app with: 200 users, 150 labs, 8 classrooms and some progress
---only for development, everybody has the same password (see cmd/seed)
+--made-up data for development, everybody has the password shellcamp1
 BEGIN;
 SELECT setseed(0.42); --same data every time
 
@@ -36,7 +35,11 @@ SELECT l.id, n, 'Exercise ' || n, 'Create the file ~/exercise-' || n || '.txt.',
 FROM labs l CROSS JOIN generate_series(1, 3) n
 WHERE l.slug LIKE 'practice-%' AND NOT EXISTS (SELECT 1 FROM lab_steps s WHERE s.lab_id = l.id AND s.step_number = n);
 
---students do the first steps of a few labs, like in real life
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+UPDATE users SET password_hash = h FROM (SELECT crypt('shellcamp1', gen_salt('bf', 12)) AS h) x
+WHERE password_hash = '!' AND (email LIKE '%@example.com' OR username = 'admin');
+
+--some progress
 INSERT INTO step_completions (user_id, step_id, completed_at)
 SELECT u.id, s.id, now() - random() * interval '60 days'
 FROM users u
@@ -45,7 +48,7 @@ JOIN lab_steps s ON s.lab_id = l.id AND s.step_number <= 1 + (u.id + l.id) % 3
 WHERE u.email LIKE '%@example.com'
 ON CONFLICT DO NOTHING;
 
---as if everybody who did a step started the lab once
+--one start for each user with progress
 UPDATE labs l SET starts_count = greatest(starts_count,
     (SELECT count(DISTINCT d.user_id) FROM step_completions d JOIN lab_steps s ON s.id = d.step_id WHERE s.lab_id = l.id));
 

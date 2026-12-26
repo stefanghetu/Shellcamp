@@ -1,1 +1,0 @@
-{"version": "24.04", "base": "ubuntu-base:24.04", "description": "ubuntu-base plus strace, for the system labs"}

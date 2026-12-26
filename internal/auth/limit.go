@@ -7,15 +7,14 @@ import (
 
 const limitWindow = 10 * time.Minute
 
-// limiter counts tries by key and forgets all of them every window, so it can't grow forever.
-// In memory is enough, there is one api.
+// limiter counts tries by key and forgets them every window
 type limiter struct {
 	mu    sync.Mutex
 	since time.Time
 	tries map[string]int
 }
 
-// take counts a try, and is false when there were already max of them
+// take counts a try, false if there were already max
 func (l *limiter) take(key string, max int) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -29,7 +28,7 @@ func (l *limiter) take(key string, max int) bool {
 	return true
 }
 
-// giveBack takes a try back, a good login doesn't count
+// giveBack is for good logins, they don't count
 func (l *limiter) giveBack(key string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()

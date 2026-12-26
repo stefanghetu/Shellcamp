@@ -73,6 +73,13 @@ sc rm s1
 
 The site: `make api` next to the daemon and a seeded database, open http://localhost:8080. `make demo` adds made-up users, labs and classes, everybody's password is `shellcamp1`. `-dev-user` makes every request without a token that user, only on a loopback `-addr`; without it you have to log in. `-image` replaces the image of every lab. Behind a real name, list it in `-host`: other Host headers are refused.
 
+On a server nobody can log in as `admin` until it gets a password:
+
+```
+sudo -u shellcamp psql -d shellcamp -c "CREATE EXTENSION IF NOT EXISTS pgcrypto" \
+  -c "UPDATE users SET password_hash = crypt('the password', gen_salt('bf', 12)) WHERE username = 'admin'"
+```
+
 `/live` lists the sessions running now, to watch read-only: all of them for an admin, who can also stop them, those of their classes for a teacher.
 
 `make labs` loads the runtime labs of `labs/runtime.sql` after `make seed`. They need the images `ubuntu-base:24.04` and, for the last two, `ubuntu-syslab:24.04` with strace. `SHELLCAMP_LABS=docker go test -run TestLabs ./internal/session` solves each of them in a real sandbox, with `TEST_DB_URL` set as in `make test`.
@@ -81,10 +88,9 @@ Sessions last 1 h, extended by 15 min twice at most, and end after 15 min withou
 
 ### Native driver
 
-Needs root. Images live under `-images` (default `/var/lib/shellcamp/images`), each unpacked in `<name>/<version>/rootfs`, owned by uid 100000 (root inside; host 100000-165535 maps to 0-65535). A lab gets the image `slug:version` of its `images` row, stacked on the chain of `base_image_id`; a layer can be a full rootfs or only the difference, as an overlayfs upper directory leaves it. A slug ending in `-syslab` runs with the syslab profile. The docker driver takes the same names as tags, with the base inside. Build them from `images/` with `sandboxctl image build` (util-linux >= 2.39 and the `uidmap` package), see [IMAGES.md](IMAGES.md):
+Needs root. Images live under `-images` (default `/var/lib/shellcamp/images`), each unpacked in `<name>/<version>/rootfs`, owned by uid 100000 (root inside; host 100000-165535 maps to 0-65535). A lab gets the image `slug:version` of its `images` row, stacked on the chain of `base_image_id`; a layer can be a full rootfs or only the difference, as an overlayfs upper directory leaves it. A slug ending in `-syslab` runs with the syslab profile. The docker driver takes the same names as tags, with the base inside. Build them from `images/` with `deploy/images.sh` (util-linux >= 2.39 and the `uidmap` package), see [IMAGES.md](IMAGES.md):
 
 ```
-make build
 sudo deploy/images.sh
 ```
 

@@ -35,7 +35,7 @@ func (in *Input) check() error {
 	return nil
 }
 
-// newCode is 40 random bits, short enough to read out loud
+// newCode is 40 random bits
 func newCode() string { return rand.Text()[:8] }
 
 func (s *Service) create(ctx context.Context, a policy.Actor, in Input) (Classroom, error) {
@@ -119,7 +119,7 @@ func (s *Service) update(ctx context.Context, a policy.Actor, id int64, in Input
 	return s.get(ctx, a, id)
 }
 
-// rotateCode makes the old code useless, for when it ends up where it shouldn't
+// rotateCode makes the old code useless
 func (s *Service) rotateCode(ctx context.Context, a policy.Actor, id int64) (Classroom, error) {
 	if _, err := s.taught(ctx, a, id); err != nil {
 		return Classroom{}, err
@@ -182,7 +182,7 @@ func (s *Service) changeMember(ctx context.Context, a policy.Actor, id, userID i
 	return s.repo.updateMember(ctx, id, userID, set)
 }
 
-// removeMember is also how to refuse a request, and how to leave
+// removeMember also refuses a request or leaves
 func (s *Service) removeMember(ctx context.Context, a policy.Actor, id, userID int64) error {
 	c, err := s.find(ctx, a, id)
 	if err != nil {

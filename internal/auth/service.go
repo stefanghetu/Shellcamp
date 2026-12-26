@@ -23,15 +23,15 @@ import (
 const (
 	accessLife  = 15 * time.Minute
 	refreshLife = 7 * 24 * time.Hour
-	// Cost of the password hashes, about a quarter of a second each
+	// Cost of bcrypt, about 0.25 s
 	Cost = 12
 
-	// failed logins and new accounts in a limitWindow. A whole class can share one ip.
+	// in a limitWindow, a whole class can share one ip
 	maxLogins    = 10 // of one name from one ip
 	maxIPLogins  = 100
 	maxRegisters = 60
 
-	// a page closed in the middle of a refresh never gets the new cookie and sends the old one again
+	// a page closed during a refresh sends the old cookie again
 	reuseGrace = 10 * time.Second
 )
 
@@ -40,12 +40,11 @@ type Service struct {
 	key   []byte
 	cost  int
 	limit limiter
-	// compared against when there is no such user, so both answers take the same time
+	// compared when there is no such user, to take the same time
 	dummy []byte
 }
 
-// NewService signs access tokens with a random key. After an api restart the old ones
-// are not valid anymore, but pages just refresh: the refresh tokens are in the database.
+// NewService signs with a random key, after a restart the pages just refresh
 func NewService(db *gorm.DB) *Service { return newService(db, Cost) }
 
 func newService(db *gorm.DB, cost int) *Service {
@@ -66,7 +65,7 @@ var (
 	emailFormat    = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`)
 )
 
-// CheckPassword has a maximum too, bcrypt only looks at 72 bytes
+// CheckPassword has a maximum, bcrypt only looks at 72 bytes
 func CheckPassword(p string) error {
 	if len(p) < 8 || len(p) > 72 {
 		return apperr.BadRequest("the password must have between 8 and 72 characters")
@@ -77,7 +76,7 @@ func CheckPassword(p string) error {
 	return nil
 }
 
-// CleanEmail is how an email is kept, or an error if it can't be one
+// CleanEmail is an email as we keep it
 func CleanEmail(e string) (string, error) {
 	e = strings.ToLower(strings.TrimSpace(e))
 	if len(e) > 254 || !emailFormat.MatchString(e) {
@@ -86,12 +85,12 @@ func CleanEmail(e string) (string, error) {
 	return e, nil
 }
 
-// session is what the browser gets after register, login and refresh
+// session is the answer to register, login and refresh
 type session struct {
 	AccessToken string `json:"access_token"`
 	ExpiresIn   int    `json:"expires_in"` // seconds
 	User        User   `json:"user"`
-	refresh     string // goes in the cookie, scripts never see it
+	refresh     string // only in the cookie
 }
 
 func (s *Service) register(ctx context.Context, ip, username, email, password string) (session, error) {
@@ -131,7 +130,7 @@ func (s *Service) login(ctx context.Context, ip, name, password string) (session
 	if len(name) > 254 {
 		return session{}, errLogin // no username or email is this long
 	}
-	// counted before the password is checked, or many at once would all get through
+	// counted first, or many at once would all get through
 	byIP, byName := "login "+ip, "login "+ip+" "+name
 	if !s.limit.take(byIP, maxIPLogins) || !s.limit.take(byName, maxLogins) {
 		return session{}, errTooMany
@@ -193,8 +192,7 @@ func (s *Service) answer(u User, refresh string) (session, error) {
 	return session{access, int(accessLife.Seconds()), u, refresh}, err
 }
 
-// actor reads the access token. The role and the ban come from the database, so
-// they apply right away and not when the token expires.
+// actor reads the access token. Role and ban are from the database, so they apply right away.
 func (s *Service) actor(ctx context.Context, access string) (policy.Actor, error) {
 	var claims jwt.RegisteredClaims
 	_, err := jwt.ParseWithClaims(access, &claims, func(*jwt.Token) (any, error) { return s.key, nil },
@@ -216,7 +214,7 @@ func (s *Service) actor(ctx context.Context, access string) (policy.Actor, error
 	return policy.Actor{ID: u.ID, Admin: u.Role == "admin"}, nil
 }
 
-// the tokens are random and long, a fast hash is enough
+// the tokens are random, a fast hash is enough
 func hashToken(t string) string {
 	h := sha256.Sum256([]byte(t))
 	return hex.EncodeToString(h[:])

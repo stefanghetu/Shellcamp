@@ -47,7 +47,7 @@ var examples = map[string]string{
 
 var param = regexp.MustCompile(`:(\w+)`)
 
-// Spec describes the routes in OpenAPI, so the docs can't miss one or keep one that is gone.
+// Spec describes the routes in OpenAPI
 func Spec(routes gin.RoutesInfo) gin.H {
 	paths := map[string]gin.H{}
 	for _, r := range routes {

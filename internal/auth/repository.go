@@ -41,19 +41,18 @@ func (r repo) addUser(ctx context.Context, u *User) error {
 
 func (r repo) addToken(ctx context.Context, t token) error {
 	db := r.db.WithContext(ctx)
-	// a good moment to clean up, nobody else does it
+	// clean up
 	if err := db.Where("user_id = ? AND expires_at < now()", t.UserID).Delete(&token{}).Error; err != nil {
 		return err
 	}
 	return db.Create(&t).Error
 }
 
-// rotate swaps the token for a new one. If it was already used before grace ago somebody
-// has a copy, so all the tokens of that user go away and ok is false.
+// rotate swaps the token for a new one. A used one was stolen after grace: all the tokens of the user go.
 func (r repo) rotate(ctx context.Context, old string, grace time.Duration, next token) (userID int64, ok bool, err error) {
 	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var t token
-		// the lock makes two refreshes with the same token go one after the other
+		// one refresh at a time
 		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("token_hash = ? AND expires_at > now()", old).Take(&t).Error
 		if err != nil {
 			return err
