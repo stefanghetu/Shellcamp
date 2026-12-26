@@ -64,6 +64,28 @@ func TestProfile(t *testing.T) {
 			t.Error("the email is on the profile")
 		}
 	}
+	// ana is private: a teacher sees all of it, from the accepted request until ana leaves
+	bio := func(who int64, want string) {
+		t.Helper()
+		var p Profile
+		if c.Call(200, who, "GET", "/users/ana", "", &p); p.Bio != want {
+			t.Errorf("user %d sees %+v, want bio %q", who, p, want)
+		}
+	}
+	db.Exec(`INSERT INTO users (username, email, password_hash) VALUES ('carl', 'c@x', '!'), ('dan', 'd@x', '!')`)
+	db.Exec(`INSERT INTO classrooms (owner_id, name, join_code) VALUES (2, 'B', 'B'), (4, 'C', 'C')`)
+	db.Exec(`INSERT INTO classroom_members (classroom_id, user_id, role, status) VALUES
+		(1, 1, 'student', 'pending'), (1, 4, 'teacher', 'accepted'), (1, 5, 'student', 'accepted')`)
+	bio(bob, "")
+	db.Exec("UPDATE classroom_members SET status = 'accepted' WHERE user_id = 1")
+	bio(bob, "hi")
+	bio(4, "hi") // the second teacher
+	bio(5, "")   // a classmate
+	bio(guest, "")
+	db.Exec("DELETE FROM classroom_members WHERE user_id = 1")
+	bio(bob, "")
+	bio(4, "")
+	db.Exec("DELETE FROM classrooms")
 	db.Exec("UPDATE users SET banned_at = now() WHERE id = 2")
 	c.Call(404, guest, "GET", "/users/bob", "")
 
