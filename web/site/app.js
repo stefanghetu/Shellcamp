@@ -201,7 +201,7 @@ const views = {
         field('Display name', el('input', {name: 'display_name', value: u.display_name, maxLength: 60})),
         field('About you', el('textarea', {name: 'bio', value: u.bio, maxLength: 1000})),
         field('Avatar, an https link', el('input', {name: 'avatar_url', type: 'url', value: u.avatar_url ?? ''})),
-        field('Who sees your profile', select({name: 'visibility', value: u.visibility}, [['public', 'everyone'], ['private', 'only you']]))),
+        field('Who sees your profile', select({name: 'visibility', value: u.visibility}, [['public', 'everyone'], ['private', 'only you and the teachers of your classes']]))),
       el('h2', {}, 'Password'),
       form({className: 'narrow'}, 'Change password', async v => {
         await call('PUT', '/me/password', v);

@@ -55,6 +55,16 @@ func (r repo) find(ctx context.Context, cond string, arg any) (m struct {
 	return m, apperr.Found(err, "user")
 }
 
+// teaches tells if the user is an accepted student in a class of the teacher
+func (r repo) teaches(ctx context.Context, teacherID, userID int64) (ok bool, err error) {
+	err = r.db.WithContext(ctx).Raw(`SELECT EXISTS (
+		SELECT 1 FROM classrooms c
+		JOIN classroom_members s ON s.classroom_id = c.id AND s.user_id = ? AND s.role = 'student' AND s.status = 'accepted'
+		LEFT JOIN classroom_members t ON t.classroom_id = c.id AND t.user_id = ? AND t.role = 'teacher' AND t.status = 'accepted'
+		WHERE c.owner_id = ? OR t.user_id IS NOT NULL)`, userID, teacherID, teacherID).Scan(&ok).Error
+	return ok, err
+}
+
 func (r repo) progress(ctx context.Context, userID int64) ([]Progress, error) {
 	out := []Progress{}
 	err := r.db.WithContext(ctx).Raw(`
@@ -79,7 +89,9 @@ func (s *Service) profile(ctx context.Context, a policy.Actor, username string) 
 		return Profile{}, err
 	}
 	if m.Visibility == "private" && !a.Owns(&m.ID) {
-		return Profile{Username: m.Username, DisplayName: m.DisplayName, Visibility: m.Visibility, Progress: []Progress{}}, nil
+		if ok, err := s.repo.teaches(ctx, a.ID, m.ID); !ok || err != nil {
+			return Profile{Username: m.Username, DisplayName: m.DisplayName, Visibility: m.Visibility, Progress: []Progress{}}, err
+		}
 	}
 	m.Progress, err = s.repo.progress(ctx, m.ID)
 	return m.Profile, err
