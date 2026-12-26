@@ -38,7 +38,7 @@ Browser ──REST/WebSocket──> api (Gin, unprivileged) ──gRPC (unix soc
 
 The web side of the api goes handler -> service -> repository: `internal/{auth,user,lab,classroom,landing,admin}`, with `policy` for who may do what, `query` for sorted and paged lists and `apperr` for errors. `web/site` has the pages, `web/player` the terminal.
 
-Read more: [SANDBOX.md](SANDBOX.md) about isolation, [IMAGES.md](IMAGES.md) about the rootfs images, [LABS.md](LABS.md) about writing labs, and `/docs` on a running api for the REST API, from `web/docs/openapi.yaml`.
+Read more: [SANDBOX.md](SANDBOX.md) about isolation, [IMAGES.md](IMAGES.md) about the rootfs images, [LABS.md](LABS.md) about writing labs, and `/docs` on a running api for the REST API, made from its routes.
 
 ## Stack
 

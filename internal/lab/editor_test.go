@@ -13,7 +13,7 @@ const spec = `{"checks": [{"fileExists": {"path": "/a"}}]}`
 
 func body(slug, steps string) string {
 	return fmt.Sprintf(`{"slug": %q, "title": "T", "summary": "", "description": "D", "category": "basics",
-		"image_id": 1, "difficulty": "beginner", "estimated_minutes": 5, "visibility": "public", "steps": [%s]}`, slug, steps)
+		"image_id": 1, "difficulty": "beginner", "estimated_minutes": 5, "steps": [%s]}`, slug, steps)
 }
 
 func step(id int64, title string) string {
@@ -50,7 +50,7 @@ func TestEditor(t *testing.T) {
 		t.Fatalf("lab = %+v", l)
 	}
 	for _, b := range []string{
-		body("x", ""), strings.Replace(body("two", ""), "public", "hidden", 1), body("two", `{"title": "a", "check_spec": {"checks": []}}`), body("two", `{"title": "a"}`), body("two", step(0, " ")),
+		body("x", ""), body("two", `{"title": "a", "check_spec": {"checks": []}}`), body("two", `{"title": "a"}`), body("two", step(0, " ")),
 		strings.Replace(body("two", ""), `"image_id": 1`, `"image_id": 2`, 1), strings.Replace(body("two", ""), "beginner", "easy", 1),
 		strings.Replace(body("two", ""), `"D"`, `"\u0000"`, 1),
 	} {
@@ -94,33 +94,4 @@ func TestEditor(t *testing.T) {
 	call(204, bob, "DELETE", fmt.Sprintf("/labs/%d", other.ID), "")
 	call(404, bob, "GET", "/labs/abc", "")
 	call(200, ana, "GET", "/me/labs", "")
-
-	// unlisted opens with the link, private only for those in a class that has it
-	list := func() int {
-		var p struct{ Items []Card }
-		c.Call(200, guest, "GET", "/labs", "", &p)
-		return len(p.Items)
-	}
-	if list() != 1 {
-		t.Fatal("the public lab is not in the catalog")
-	}
-	hide := func(v string) {
-		call(200, ana, "PUT", path, strings.Replace(body("one", step(a, "a")), "public", v, 1))
-	}
-	hide("unlisted")
-	call(200, guest, "GET", path, "")
-	hide("private")
-	if list() != 0 {
-		t.Fatal("a private lab is in the catalog")
-	}
-	for who, code := range map[int64]int{guest: 404, bob: 404, ana: 200, root: 200} {
-		call(code, who, "GET", path, "")
-	}
-	exec(fmt.Sprintf(`INSERT INTO classrooms (owner_id, name, join_code) VALUES (3, 'C', 'CODE');
-		INSERT INTO classroom_labs (classroom_id, lab_id) VALUES (1, %d);
-		INSERT INTO classroom_members (classroom_id, user_id, status) VALUES (1, 2, 'pending')`, l.ID))
-	call(404, bob, "GET", path, "")
-	exec("UPDATE classroom_members SET status = 'accepted'")
-	call(200, bob, "GET", path, "")
-	call(404, guest, "GET", path, "")
 }

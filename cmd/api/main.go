@@ -86,7 +86,7 @@ func routes(hosts []string, gdb *gorm.DB, users *auth.Handler, sessions *session
 	pages := maps.Clone(player.Pages)
 	maps.Copy(pages, site.Pages)
 	maps.Copy(pages, docs.Pages)
-	return api.Handler(hosts, pages, users.Middleware,
+	r := api.Handler(hosts, pages, users.Middleware,
 		users.Register,
 		sessions.Register,
 		lab.NewHandler(labs).Register,
@@ -94,4 +94,7 @@ func routes(hosts []string, gdb *gorm.DB, users *auth.Handler, sessions *session
 		user.NewHandler(user.NewService(gdb)).Register,
 		classroom.NewHandler(classroom.NewService(gdb)).Register,
 		admin.NewHandler(admin.NewService(gdb)).Register)
+	spec := docs.Spec(r.Routes())
+	r.GET("/openapi.json", func(c *gin.Context) { c.JSON(http.StatusOK, spec) })
+	return r
 }
