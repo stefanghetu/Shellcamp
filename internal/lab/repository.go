@@ -8,7 +8,6 @@ import (
 	"gorm.io/gorm"
 
 	"github.com/ursus161/shellcamp/internal/apperr"
-	"github.com/ursus161/shellcamp/internal/policy"
 	"github.com/ursus161/shellcamp/internal/query"
 )
 
@@ -23,14 +22,13 @@ type Card struct {
 	Difficulty       string     `json:"difficulty"`
 	EstimatedMinutes int        `json:"estimated_minutes"`
 	Status           string     `json:"status"`
-	Visibility       string     `json:"visibility"`
 	StartsCount      int        `json:"starts_count"`
 	PublishedAt      *time.Time `json:"published_at"`
 	CategorySlug     string     `json:"category_slug"`
 	CategoryName     string     `json:"category_name"`
 }
 
-const cardColumns = `l.id, l.slug, l.title, l.summary, l.difficulty, l.estimated_minutes, l.status, l.visibility, l.starts_count, l.published_at,
+const cardColumns = `l.id, l.slug, l.title, l.summary, l.difficulty, l.estimated_minutes, l.status, l.starts_count, l.published_at,
 	c.slug AS category_slug, c.name AS category_name`
 
 // sorts of the catalog, each has its index
@@ -55,7 +53,7 @@ func (r repo) labs(ctx context.Context) *gorm.DB {
 }
 
 func (r repo) catalog(ctx context.Context, f filter, l query.List) (query.Page[Card], error) {
-	db := r.labs(ctx).Where("l.status = 'published' AND l.visibility = 'public'")
+	db := r.labs(ctx).Where("l.status = 'published'")
 	if f.category != "" {
 		db = db.Where("c.slug = ?", f.category)
 	}
@@ -83,7 +81,7 @@ type Category struct {
 
 func (r repo) categories(ctx context.Context) ([]Category, error) {
 	out := []Category{}
-	err := r.db.WithContext(ctx).Table("categories c").Joins("LEFT JOIN labs l ON l.category_id = c.id AND l.status = 'published' AND l.visibility = 'public'").
+	err := r.db.WithContext(ctx).Table("categories c").Joins("LEFT JOIN labs l ON l.category_id = c.id AND l.status = 'published'").
 		Select("c.id, c.slug, c.name, count(l.id) AS labs").Group("c.id").Order("c.sort_order, c.name").Scan(&out).Error
 	return out, err
 }
@@ -109,19 +107,18 @@ type Lab struct {
 	AuthorID    *int64  `json:"-"`
 	Author      *string `json:"author"` // null when the account was deleted
 	CanEdit     bool    `json:"can_edit" gorm:"-"`
-	CanOpen     bool    `json:"-"`      // if it is published
 	Locked      bool    `json:"locked"` // archived by an admin
 	Steps       []Step  `json:"steps" gorm:"-"`
 }
 
-func (r repo) lab(ctx context.Context, a policy.Actor, id int64) (l Lab, err error) {
+func (r repo) lab(ctx context.Context, id, userID int64) (l Lab, err error) {
 	err = r.labs(ctx).Joins("LEFT JOIN users u ON u.id = l.author_id").
-		Select(cardColumns+", l.description, l.image_id, l.author_id, l.locked, u.username AS author, "+policy.CanOpenLab+" AS can_open", a.Args()).Where("l.id = ?", id).Take(&l).Error
+		Select(cardColumns+", l.description, l.image_id, l.author_id, l.locked, u.username AS author").Where("l.id = ?", id).Take(&l).Error
 	if err != nil {
 		return l, apperr.Found(err, "lab")
 	}
 	l.Steps = []Step{}
-	err = r.db.WithContext(ctx).Table("lab_steps s").Joins("LEFT JOIN step_completions d ON d.step_id = s.id AND d.user_id = ?", a.ID).
+	err = r.db.WithContext(ctx).Table("lab_steps s").Joins("LEFT JOIN step_completions d ON d.step_id = s.id AND d.user_id = ?", userID).
 		Select("s.*, d.id IS NOT NULL AS completed").Where("s.lab_id = ?", id).Order("s.step_number").Scan(&l.Steps).Error
 	return l, err
 }
@@ -139,7 +136,7 @@ func (r repo) save(ctx context.Context, id, authorID int64, in Input) (int64, er
 		}
 		cols := map[string]any{
 			"slug": in.Slug, "title": in.Title, "summary": in.Summary, "description": in.Description, "category_id": category,
-			"image_id": in.ImageID, "difficulty": in.Difficulty, "estimated_minutes": in.EstimatedMinutes, "visibility": in.Visibility, "updated_at": time.Now(),
+			"image_id": in.ImageID, "difficulty": in.Difficulty, "estimated_minutes": in.EstimatedMinutes, "updated_at": time.Now(),
 		}
 		if id == 0 {
 			err := tx.Raw(`INSERT INTO labs (slug, title, category_id, image_id, author_id) VALUES (?, ?, ?, ?, ?) RETURNING id`,

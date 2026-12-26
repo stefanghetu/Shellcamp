@@ -213,7 +213,7 @@ func (s *Service) assign(ctx context.Context, a policy.Actor, id, labID int64, d
 	if _, err := s.taught(ctx, a, id); err != nil {
 		return err
 	}
-	return s.repo.assign(ctx, a, id, labID, due)
+	return s.repo.assign(ctx, id, labID, due)
 }
 
 func (s *Service) unassign(ctx context.Context, a policy.Actor, id, labID int64) error {
