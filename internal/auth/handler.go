@@ -43,12 +43,12 @@ func (h *Handler) Middleware(c *gin.Context) {
 // Register puts the auth routes on g, the /api/v1 group
 func (h *Handler) Register(g *gin.RouterGroup) {
 	g.POST("/auth/register", apperr.Body(201, func(c *gin.Context, in struct{ Username, Email, Password string }) (any, error) {
-		sess, err := h.s.register(c.Request.Context(), in.Username, in.Email, in.Password)
+		sess, err := h.s.register(c.Request.Context(), c.ClientIP(), in.Username, in.Email, in.Password)
 		return withCookie(c, sess, err)
 	}))
 	// login is the username or the email
 	g.POST("/auth/login", apperr.Body(200, func(c *gin.Context, in struct{ Login, Password string }) (any, error) {
-		sess, err := h.s.login(c.Request.Context(), in.Login, in.Password)
+		sess, err := h.s.login(c.Request.Context(), c.ClientIP(), in.Login, in.Password)
 		return withCookie(c, sess, err)
 	}))
 	g.POST("/auth/refresh", func(c *gin.Context) {

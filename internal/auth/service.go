@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/golang-jwt/jwt/v5"
 	"golang.org/x/crypto/bcrypt"
@@ -21,35 +22,45 @@ import (
 
 const (
 	accessLife  = 15 * time.Minute
-	refreshLife = 30 * 24 * time.Hour
+	refreshLife = 7 * 24 * time.Hour
+	// Cost of the password hashes, about a quarter of a second each
+	Cost = 12
+
+	// failed logins and new accounts in a limitWindow. A whole class can share one ip.
+	maxLogins    = 10 // of one name from one ip
+	maxIPLogins  = 100
+	maxRegisters = 60
+
 	// a page closed in the middle of a refresh never gets the new cookie and sends the old one again
 	reuseGrace = 10 * time.Second
 )
 
 type Service struct {
-	repo repo
-	key  []byte
-	cost int
+	repo  repo
+	key   []byte
+	cost  int
+	limit limiter
 	// compared against when there is no such user, so both answers take the same time
 	dummy []byte
 }
 
 // NewService signs access tokens with a random key. After an api restart the old ones
 // are not valid anymore, but pages just refresh: the refresh tokens are in the database.
-func NewService(db *gorm.DB) *Service { return newService(db, bcrypt.DefaultCost) }
+func NewService(db *gorm.DB) *Service { return newService(db, Cost) }
 
 func newService(db *gorm.DB, cost int) *Service {
 	dummy, err := bcrypt.GenerateFromPassword([]byte(rand.Text()), cost)
 	if err != nil {
 		panic(err) // only a bad cost
 	}
-	return &Service{repo{db}, []byte(rand.Text() + rand.Text()), cost, dummy}
+	return &Service{repo: repo{db}, key: []byte(rand.Text() + rand.Text()), cost: cost, dummy: dummy}
 }
 
 var (
 	errLogin   = apperr.New(401, "wrong email, username or password")
 	errExpired = apperr.New(401, "log in again")
 	errBanned  = apperr.Forbidden("this account is banned")
+	errTooMany = apperr.New(429, "too many tries, wait 10 minutes")
 
 	usernameFormat = regexp.MustCompile(`^[a-z0-9_]{3,20}$`)
 	emailFormat    = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`)
@@ -60,7 +71,19 @@ func CheckPassword(p string) error {
 	if len(p) < 8 || len(p) > 72 {
 		return apperr.BadRequest("the password must have between 8 and 72 characters")
 	}
+	if !strings.ContainsFunc(p, unicode.IsLetter) || !strings.ContainsFunc(p, unicode.IsDigit) {
+		return apperr.BadRequest("the password needs a letter and a digit")
+	}
 	return nil
+}
+
+// CleanEmail is how an email is kept, or an error if it can't be one
+func CleanEmail(e string) (string, error) {
+	e = strings.ToLower(strings.TrimSpace(e))
+	if len(e) > 254 || !emailFormat.MatchString(e) {
+		return "", apperr.BadRequest("this is not an email address")
+	}
+	return e, nil
 }
 
 // session is what the browser gets after register, login and refresh
@@ -71,16 +94,20 @@ type session struct {
 	refresh     string // goes in the cookie, scripts never see it
 }
 
-func (s *Service) register(ctx context.Context, username, email, password string) (session, error) {
-	u := User{Username: strings.ToLower(strings.TrimSpace(username)), Email: strings.ToLower(strings.TrimSpace(email))}
+func (s *Service) register(ctx context.Context, ip, username, email, password string) (session, error) {
+	u := User{Username: strings.ToLower(strings.TrimSpace(username))}
 	if !usernameFormat.MatchString(u.Username) {
 		return session{}, apperr.BadRequest("the username must have 3 to 20 letters, digits or _")
 	}
-	if len(u.Email) > 254 || !emailFormat.MatchString(u.Email) {
-		return session{}, apperr.BadRequest("this is not an email address")
+	var err error
+	if u.Email, err = CleanEmail(email); err != nil {
+		return session{}, err
 	}
 	if err := CheckPassword(password); err != nil {
 		return session{}, err
+	}
+	if !s.limit.take("register "+ip, maxRegisters) {
+		return session{}, errTooMany
 	}
 	hash, err := bcrypt.GenerateFromPassword([]byte(password), s.cost)
 	if err != nil {
@@ -99,8 +126,16 @@ func (s *Service) register(ctx context.Context, username, email, password string
 }
 
 // login takes the username or the email, a username never has an @
-func (s *Service) login(ctx context.Context, name, password string) (session, error) {
+func (s *Service) login(ctx context.Context, ip, name, password string) (session, error) {
 	name = strings.ToLower(strings.TrimSpace(name))
+	if len(name) > 254 {
+		return session{}, errLogin // no username or email is this long
+	}
+	// counted before the password is checked, or many at once would all get through
+	byIP, byName := "login "+ip, "login "+ip+" "+name
+	if !s.limit.take(byIP, maxIPLogins) || !s.limit.take(byName, maxLogins) {
+		return session{}, errTooMany
+	}
 	cond := "username = ?"
 	if strings.Contains(name, "@") {
 		cond = "email = ?"
@@ -115,6 +150,8 @@ func (s *Service) login(ctx context.Context, name, password string) (session, er
 	if bcrypt.CompareHashAndPassword(hash, []byte(password)) != nil || u.ID == 0 {
 		return session{}, errLogin
 	}
+	s.limit.giveBack(byIP)
+	s.limit.giveBack(byName)
 	if u.BannedAt != nil {
 		return session{}, errBanned
 	}
