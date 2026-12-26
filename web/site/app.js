@@ -77,7 +77,7 @@ async function pages(path, list, empty, draw) {
 const labCard = l => el('a', {className: 'card', href: '#/labs/' + l.id},
   el('h3', {}, l.title), el('p', {}, l.summary),
   el('div', {className: 'meta'}, el('span', {}, l.category_name), el('span', {}, l.difficulty), el('span', {}, `${l.estimated_minutes} min`), l.starts_count ? el('span', {}, count(l.starts_count, 'start')) : '',
-    l.visibility === 'public' ? '' : el('span', {}, l.visibility), l.status === 'published' ? '' : el('span', {className: 'bad'}, l.status)));
+    l.status === 'published' ? '' : el('span', {className: 'bad'}, l.status)));
 
 const difficulties = ['beginner', 'intermediate', 'advanced'].map(d => [d, d]);
 
@@ -152,7 +152,7 @@ const views = {
 
   async edit(id) {
     const [{items: categories}, {items: images}, l] = await Promise.all([get('/categories'), get('/images'),
-      id ? get('/labs/' + id) : {slug: '', title: '', summary: '', description: '', difficulty: 'beginner', estimated_minutes: 15, visibility: 'public', steps: []}]);
+      id ? get('/labs/' + id) : {slug: '', title: '', summary: '', description: '', difficulty: 'beginner', estimated_minutes: 15, steps: []}]);
     if (id && !l.can_edit) throw new Error('Only its author can change this lab.');
     const steps = el('div');
     steps.append(...l.steps.map(stepEditor));
@@ -163,7 +163,7 @@ const views = {
     return [el('h1', {}, id ? 'Edit lab' : 'New lab'),
       form({}, 'Save', async v => {
         const saved = await call(id ? 'PUT' : 'POST', id ? '/labs/' + id : '/labs', {
-          slug: v.slug, title: v.title, summary: v.summary, description: v.description, category: v.category, difficulty: v.difficulty, visibility: v.visibility,
+          slug: v.slug, title: v.title, summary: v.summary, description: v.description, category: v.category, difficulty: v.difficulty,
           image_id: +v.image_id, estimated_minutes: +v.estimated_minutes, steps: [...steps.children].map(s => s.read()),
         });
         toast('Saved.');
@@ -176,7 +176,6 @@ const views = {
           field('Category', select({name: 'category', value: l.category_slug ?? categories[0]?.slug}, categories.map(c => [c.slug, c.name]))),
           field('Image', select({name: 'image_id', value: l.image_id ?? images[0]?.id}, images.map(i => [i.id, `${i.slug}:${i.version}`]))),
           field('Difficulty', select({name: 'difficulty', value: l.difficulty}, difficulties)),
-          field('Who can open it', select({name: 'visibility', value: l.visibility}, [['public', 'everyone'], ['unlisted', 'who has the link'], ['private', 'me and classes that have it']])),
           field('Minutes', el('input', {name: 'estimated_minutes', type: 'number', min: 1, max: 600, required: true, value: l.estimated_minutes}))),
         el('h2', {}, 'Steps'), steps,
         el('p', {}, button('Add a step', () => steps.append(stepEditor({title: '', instructions: '', hint: ''})))))];
@@ -260,13 +259,11 @@ const views = {
     const found = el('datalist', {id: 'found'}), ids = new Map();
     const search = el('input', {name: 'lab', required: true, autocomplete: 'off', placeholder: 'type its title'});
     search.setAttribute('list', 'found');
-    // their labs that aren't in the catalog
-    for (const l of (await get('/me/labs?limit=50')).items) if (l.status === 'published' && l.visibility !== 'public') ids.set(l.title, l.id);
     search.oninput = async () => {
       if (ids.has(search.value)) return;
       const {items} = await get('/labs?limit=10&q=' + encodeURIComponent(search.value));
       for (const l of items) ids.set(l.title, l.id);
-      found.replaceChildren(...[...ids.keys()].map(title => el('option', {value: title})));
+      found.replaceChildren(...items.map(l => el('option', {value: l.title})));
     };
     const {items: scores} = await get(base + '/scores');
     const done = new Map(scores.map(s => [s.user_id + ' ' + s.lab_id, s.done]));

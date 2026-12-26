@@ -54,8 +54,7 @@ func (r repo) find(ctx context.Context, cond string, arg any) (m struct {
 	return m, apperr.Found(err, "user")
 }
 
-// progress skips the labs that aren't public, unless all
-func (r repo) progress(ctx context.Context, userID int64, all bool) ([]Progress, error) {
+func (r repo) progress(ctx context.Context, userID int64) ([]Progress, error) {
 	out := []Progress{}
 	err := r.db.WithContext(ctx).Raw(`
 		SELECT l.id AS lab_id, l.title, count(d.id) AS done, count(*) AS steps,
@@ -63,9 +62,9 @@ func (r repo) progress(ctx context.Context, userID int64, all bool) ([]Progress,
 		FROM labs l
 		JOIN lab_steps s ON s.lab_id = l.id
 		LEFT JOIN step_completions d ON d.step_id = s.id AND d.user_id = ?
-		WHERE l.status <> 'draft' AND (? OR l.visibility = 'public') AND l.id IN (
+		WHERE l.status <> 'draft' AND l.id IN (
 			SELECT s.lab_id FROM step_completions d JOIN lab_steps s ON s.id = d.step_id WHERE d.user_id = ?)
-		GROUP BY l.id ORDER BY last_step DESC`, userID, all, userID).Scan(&out).Error
+		GROUP BY l.id ORDER BY last_step DESC`, userID, userID).Scan(&out).Error
 	return out, err
 }
 
@@ -81,14 +80,14 @@ func (s *Service) profile(ctx context.Context, a policy.Actor, username string) 
 	if m.Visibility == "private" && !a.Owns(&m.ID) {
 		return Profile{Username: m.Username, DisplayName: m.DisplayName, Visibility: m.Visibility, Progress: []Progress{}}, nil
 	}
-	m.Progress, err = s.repo.progress(ctx, m.ID, a.Owns(&m.ID))
+	m.Progress, err = s.repo.progress(ctx, m.ID)
 	return m.Profile, err
 }
 
 func (s *Service) me(ctx context.Context, a policy.Actor) (Me, error) {
 	m, err := s.repo.find(ctx, "id = ?", a.ID)
 	if err == nil {
-		m.Progress, err = s.repo.progress(ctx, a.ID, true)
+		m.Progress, err = s.repo.progress(ctx, a.ID)
 	}
 	return Me{m.Profile, a.ID, m.Email}, err
 }

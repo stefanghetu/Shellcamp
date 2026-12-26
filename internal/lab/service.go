@@ -48,13 +48,13 @@ func (s *Service) mine(ctx context.Context, a policy.Actor, v url.Values) (query
 
 // get hides a lab that is not published from who can't edit it
 func (s *Service) get(ctx context.Context, a policy.Actor, id int64) (Lab, error) {
-	l, err := s.repo.lab(ctx, a, id)
+	l, err := s.repo.lab(ctx, id, a.ID)
 	if err != nil {
 		return l, err
 	}
 	l.CanEdit = a.Owns(l.AuthorID)
 	if !l.CanEdit {
-		if !l.CanOpen || l.Status != "published" {
+		if l.Status != "published" {
 			return Lab{}, apperr.NotFound("lab")
 		}
 		for i := range l.Steps {
@@ -83,7 +83,6 @@ type Input struct {
 	ImageID          int64  `json:"image_id"`
 	Difficulty       string `json:"difficulty"`
 	EstimatedMinutes int    `json:"estimated_minutes"`
-	Visibility       string `json:"visibility"`
 	Steps            []Step `json:"steps"`
 }
 
@@ -102,8 +101,6 @@ func (in *Input) check() error {
 		return apperr.BadRequest("the summary is too long")
 	case !slices.Contains([]string{"beginner", "intermediate", "advanced"}, in.Difficulty):
 		return apperr.BadRequest("the difficulty is beginner, intermediate or advanced")
-	case !slices.Contains([]string{"public", "unlisted", "private"}, in.Visibility):
-		return apperr.BadRequest("the visibility is public, unlisted or private")
 	case in.EstimatedMinutes < 1 || in.EstimatedMinutes > 600:
 		return apperr.BadRequest("the estimated minutes must be between 1 and 600")
 	case len(in.Steps) > maxSteps:

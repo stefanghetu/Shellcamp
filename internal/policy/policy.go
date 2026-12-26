@@ -20,14 +20,6 @@ func (a Actor) Owns(owner *int64) bool {
 	return a.Admin || owner != nil && !a.Guest() && *owner == a.ID
 }
 
-// CanOpenLab is the condition to open a published lab l, with the arguments of a.Args()
-const CanOpenLab = `(l.visibility <> 'private' OR @admin OR l.author_id = @me OR EXISTS (
-	SELECT 1 FROM classroom_labs cl JOIN classrooms k ON k.id = cl.classroom_id
-	WHERE cl.lab_id = l.id AND (k.owner_id = @me OR EXISTS (
-		SELECT 1 FROM classroom_members m WHERE m.classroom_id = k.id AND m.user_id = @me AND m.status = 'accepted'))))`
-
-func (a Actor) Args() map[string]any { return map[string]any{"me": a.ID, "admin": a.Admin} }
-
 const key = "actor"
 
 func Set(c *gin.Context, a Actor) { c.Set(key, a) }
