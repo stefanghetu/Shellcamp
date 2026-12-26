@@ -27,12 +27,14 @@ type Category struct {
 }
 
 type Classroom struct {
-	ID        int64              `json:"id"`
-	OwnerID   int64              `json:"owner_id"`
-	Name      string             `json:"name"`
-	JoinCode  string             `json:"join_code"`
-	CreatedAt pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+	ID          int64              `json:"id"`
+	OwnerID     int64              `json:"owner_id"`
+	Name        string             `json:"name"`
+	JoinCode    string             `json:"join_code"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+	Description string             `json:"description"`
+	JoinMode    string             `json:"join_mode"`
 }
 
 type ClassroomLab struct {
@@ -47,6 +49,7 @@ type ClassroomMember struct {
 	UserID      int64              `json:"user_id"`
 	Role        string             `json:"role"`
 	JoinedAt    pgtype.Timestamptz `json:"joined_at"`
+	Status      string             `json:"status"`
 }
 
 type Image struct {
@@ -78,6 +81,7 @@ type Lab struct {
 	PublishedAt      pgtype.Timestamptz `json:"published_at"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	SearchVec        interface{}        `json:"search_vec"`
 }
 
 type LabStep struct {
