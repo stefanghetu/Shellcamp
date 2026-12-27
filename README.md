@@ -8,7 +8,7 @@ Interactive Linux labs in the browser. Pick a lab, get a real shell in an isolat
 - A real Linux terminal per lab, ready in under a second, with steps verified on the state of the system
 - Progress per user, and profiles that are public or private
 - Classes: join requests, labs with a due date, the progress of each student, and their terminals live for the teacher
-- Admin panel for users, labs, categories and images, with an audit log
+- Admin panel for users, labs, classes, categories and images, with an audit log
 - Register and login with JWT; roles: guest, member, admin
 
 A private profile is open only to its owner, to admins and to the teachers of a class that accepted the user.

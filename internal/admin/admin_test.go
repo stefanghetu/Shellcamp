@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/ursus161/shellcamp/internal/query"
@@ -42,6 +43,15 @@ func TestAdmin(t *testing.T) {
 		t.Fatalf("banned = %+v", users)
 	}
 	c.Call(204, root, "PATCH", "/admin/users/1", `{"banned": false, "role": "admin"}`)
+	c.Call(400, root, "PATCH", "/admin/users/1", `{"email": "nope"}`)
+	c.Call(400, root, "PATCH", "/admin/users/1", `{"display_name": "`+strings.Repeat("ș", 61)+`"}`)
+	c.Call(204, root, "PATCH", "/admin/users/1", `{"email": "Ana@New.com", "display_name": " Ana "}`)
+	c.Call(200, root, "GET", "/admin/users?q=ana@new.com", "", &users)
+	if len(users.Items) != 1 || users.Items[0].DisplayName != "Ana" {
+		t.Fatalf("edited = %+v", users)
+	}
+	db.Exec("UPDATE users SET email = 'root@x.com' WHERE id = 2")
+	c.Call(409, root, "PATCH", "/admin/users/1", `{"email": "root@x.com"}`)
 
 	var labs query.Page[Lab]
 	c.Call(404, root, "PATCH", "/admin/labs/2", `{"status": "published"}`) // nobody asked to publish it
@@ -76,7 +86,17 @@ func TestAdmin(t *testing.T) {
 	if db.Raw("SELECT locked FROM labs WHERE id = 1").Scan(&locked); !locked {
 		t.Fatal("the author can publish it again")
 	}
-	db.Exec("INSERT INTO classrooms (owner_id, name, join_code) VALUES (1, 'C', 'CODE')")
+	c.Call(400, root, "PATCH", "/admin/categories/1", `{"name": " "}`)
+	c.Call(404, root, "PATCH", "/admin/categories/9", `{"name": "Basic"}`)
+	c.Call(204, root, "PATCH", "/admin/categories/1", `{"name": "Basic"}`)
+	db.Exec("INSERT INTO classrooms (owner_id, name, join_code) VALUES (1, 'C', 'CODE'), (1, 'D', 'CODE2')")
+	db.Exec("INSERT INTO classroom_members (classroom_id, user_id) VALUES (1, 2)")
+	var classes query.Page[Classroom]
+	c.Call(200, root, "GET", "/admin/classrooms?q=c", "", &classes)
+	if len(classes.Items) != 1 || classes.Items[0].Owner != "ana" || classes.Items[0].Members != 1 {
+		t.Fatalf("classes = %+v", classes)
+	}
+	c.Call(204, root, "DELETE", "/admin/classrooms/2", "")
 	c.Call(409, root, "DELETE", "/admin/categories/1", "") // it has labs
 	c.Call(409, root, "DELETE", "/admin/images/1", "")
 	c.Call(409, root, "DELETE", "/admin/users/1", "") // has a class
@@ -89,7 +109,7 @@ func TestAdmin(t *testing.T) {
 	// only what worked is in the log
 	var log query.Page[AuditEntry]
 	c.Call(200, root, "GET", "/admin/audit", "", &log)
-	want := []string{"category.delete", "lab.delete", "image.update", "category.create", "lab.update", "lab.update", "lab.update", "user.update", "user.update"}
+	want := []string{"category.delete", "lab.delete", "classroom.delete", "category.update", "image.update", "category.create", "lab.update", "lab.update", "lab.update", "user.update", "user.update", "user.update"}
 	if len(log.Items) != len(want) {
 		t.Fatalf("log = %+v", log)
 	}
@@ -98,7 +118,7 @@ func TestAdmin(t *testing.T) {
 			t.Errorf("log %d = %+v, want %s", i, e, want[i])
 		}
 	}
-	if m := string(log.Items[8].Metadata); m != `{"banned": true}` && m != `{"banned":true}` {
+	if m := string(log.Items[11].Metadata); m != `{"banned": true}` && m != `{"banned":true}` {
 		t.Errorf("metadata = %s", m)
 	}
 }
