@@ -1,4 +1,4 @@
-// Package admin manages users, labs, categories and images, with an audit log.
+// Package admin manages users, labs, classes, categories and images, with an audit log.
 package admin
 
 import (
@@ -9,11 +9,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
 
 	"github.com/ursus161/shellcamp/internal/apperr"
+	"github.com/ursus161/shellcamp/internal/auth"
 	"github.com/ursus161/shellcamp/internal/policy"
 	"github.com/ursus161/shellcamp/internal/query"
 )
@@ -77,8 +79,10 @@ func (s *Service) users(ctx context.Context, v url.Values) (query.Page[User], er
 }
 
 type userChange struct {
-	Role   *string `json:"role"`
-	Banned *bool   `json:"banned"`
+	Role        *string `json:"role"`
+	Banned      *bool   `json:"banned"`
+	Email       *string `json:"email"`
+	DisplayName *string `json:"display_name"`
 }
 
 func (s *Service) updateUser(ctx context.Context, a policy.Actor, id int64, ch userChange) error {
@@ -98,11 +102,25 @@ func (s *Service) updateUser(ctx context.Context, a policy.Actor, id int64, ch u
 			set["banned_at"] = time.Now()
 		}
 	}
+	if ch.Email != nil {
+		email, err := auth.CleanEmail(*ch.Email)
+		if err != nil {
+			return err
+		}
+		set["email"], meta["email"] = email, email
+	}
+	if ch.DisplayName != nil {
+		name := strings.TrimSpace(*ch.DisplayName)
+		if utf8.RuneCountInString(name) > 60 {
+			return apperr.BadRequest("the display name is too long")
+		}
+		set["display_name"], meta["display_name"] = name, name
+	}
 	if len(set) == 0 {
 		return apperr.BadRequest("nothing to change")
 	}
 	set["updated_at"] = time.Now()
-	return s.change(ctx, a, entry{"user.update", "user", strconv.FormatInt(id, 10), meta}, func(tx *gorm.DB) error {
+	err := s.change(ctx, a, entry{"user.update", "user", strconv.FormatInt(id, 10), meta}, func(tx *gorm.DB) error {
 		if ch.Banned != nil && *ch.Banned { // the next reconciliation stops the sandbox
 			if err := tx.Exec("UPDATE sessions SET state = 'stopped', ended_at = now() WHERE user_id = ? AND state IN ('starting', 'running')", id).Error; err != nil {
 				return err
@@ -110,6 +128,10 @@ func (s *Service) updateUser(ctx context.Context, a policy.Actor, id int64, ch u
 		}
 		return updateOne(tx, "users", id, set, "user")
 	})
+	if apperr.Violates(err, "users_email_key") {
+		err = apperr.Conflict("there is already an account with this email")
+	}
+	return err
 }
 
 type Lab struct {
@@ -169,6 +191,39 @@ func (s *Service) addCategory(ctx context.Context, a policy.Actor, slug, name st
 	return err
 }
 
+// renameCategory keeps the slug, links have it
+func (s *Service) renameCategory(ctx context.Context, a policy.Actor, id int64, name string) error {
+	if name = strings.TrimSpace(name); name == "" {
+		return apperr.BadRequest("a category needs a name")
+	}
+	return s.change(ctx, a, entry{"category.update", "category", strconv.FormatInt(id, 10), map[string]any{"name": name}}, func(tx *gorm.DB) error {
+		return updateOne(tx, "categories", id, map[string]any{"name": name}, "category")
+	})
+}
+
+type Classroom struct {
+	ID        int64     `json:"id"`
+	Name      string    `json:"name"`
+	Owner     string    `json:"owner"`
+	Members   int64     `json:"members"`
+	CreatedAt time.Time `json:"created_at"`
+}
+
+var classroomSorts = map[string]query.Sort{"newest": {Key: "c.created_at", Type: "timestamptz", Desc: true}}
+
+func (s *Service) classrooms(ctx context.Context, v url.Values) (query.Page[Classroom], error) {
+	l, err := query.Parse(v, classroomSorts, "newest")
+	if err != nil {
+		return query.Page[Classroom]{}, err
+	}
+	db := s.db.WithContext(ctx).Table("classrooms c").Joins("JOIN users u ON u.id = c.owner_id")
+	if q := strings.TrimSpace(v.Get("q")); q != "" {
+		db = db.Where("c.name ILIKE ? OR u.username ILIKE ?", query.Contains(q), query.Contains(q))
+	}
+	return query.Fetch[Classroom](db, l, "c.id", `c.id, c.name, u.username AS owner, c.created_at,
+		(SELECT count(*) FROM classroom_members m WHERE m.classroom_id = c.id AND m.status = 'accepted') AS members`)
+}
+
 type Image struct {
 	ID          int64   `json:"id"`
 	Slug        string  `json:"slug"`
@@ -197,7 +252,7 @@ func (s *Service) updateImage(ctx context.Context, a policy.Actor, id int64, sta
 }
 
 // what an admin can delete: its table, and the column that names it in the log
-var deletable = map[string][2]string{"user": {"users", "username"}, "lab": {"labs", "slug"}, "category": {"categories", "slug"}, "image": {"images", "slug"}}
+var deletable = map[string][2]string{"user": {"users", "username"}, "lab": {"labs", "slug"}, "category": {"categories", "slug"}, "image": {"images", "slug"}, "classroom": {"classrooms", "name"}}
 
 func (s *Service) delete(ctx context.Context, a policy.Actor, what string, id int64) error {
 	if what == "user" && id == a.ID {
@@ -265,12 +320,18 @@ func (h *Handler) Register(g *gin.RouterGroup) {
 	m.POST("/categories", apperr.Body(201, func(c *gin.Context, in struct{ Slug, Name string }) (any, error) {
 		return gin.H{"slug": in.Slug}, h.s.addCategory(c.Request.Context(), policy.From(c), in.Slug, in.Name)
 	}))
+	m.PATCH("/categories/:id", apperr.Body(204, func(c *gin.Context, in struct{ Name string }) (any, error) {
+		return nil, h.s.renameCategory(c.Request.Context(), policy.From(c), apperr.ID(c, "id"), in.Name)
+	}))
+	m.GET("/classrooms", apperr.Do(200, func(c *gin.Context) (any, error) {
+		return h.s.classrooms(c.Request.Context(), c.Request.URL.Query())
+	}))
 	m.GET("/images", apperr.Do(200, func(c *gin.Context) (any, error) {
 		out, err := h.s.images(c.Request.Context())
 		return gin.H{"items": out}, err
 	}))
 	m.PATCH("/images/:id", status(h.s.updateImage))
-	for path, what := range map[string]string{"users": "user", "labs": "lab", "categories": "category", "images": "image"} {
+	for path, what := range map[string]string{"users": "user", "labs": "lab", "categories": "category", "images": "image", "classrooms": "classroom"} {
 		m.DELETE("/"+path+"/:id", func(c *gin.Context) {
 			apperr.Answer(c, 204, nil, h.s.delete(c.Request.Context(), policy.From(c), what, apperr.ID(c, "id")))
 		})

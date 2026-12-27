@@ -39,9 +39,10 @@ var examples = map[string]string{
 	"POST /classrooms/join":                 `{"code": "ABCD2345"}`,
 	"PATCH /classrooms/:id/members/:userId": `{"accept": true, "role": "student"}`,
 	"PUT /classrooms/:id/labs/:labId":       `{"due_at": "2030-01-01T00:00:00Z"}`,
-	"PATCH /admin/users/:id":                `{"role": "member", "banned": false}`,
+	"PATCH /admin/users/:id":                `{"role": "member", "banned": false, "email": "ana@example.com", "display_name": "Ana"}`,
 	"PATCH /admin/labs/:id":                 `{"status": "archived"}`,
 	"PATCH /admin/images/:id":               `{"status": "deprecated"}`,
+	"PATCH /admin/categories/:id":           `{"name": "Files and text"}`,
 	"POST /admin/categories":                `{"slug": "files", "name": "Files"}`,
 }
 

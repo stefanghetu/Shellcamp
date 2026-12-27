@@ -49,6 +49,10 @@ fieldset { border: 1px solid var(--line); border-radius: 6px; margin: 0 0 16px; 
 .check { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }
 .check textarea { flex-basis: 100%; }
 
+dialog { width: min(26rem, 92vw); color: inherit; background: var(--box); border: 1px solid var(--line); border-radius: 6px; }
+dialog h2 { margin-top: 0; }
+dialog::backdrop { background: #000a; }
+
 .scroll { overflow-x: auto; }
 table { border-collapse: collapse; width: 100%; }
 th, td { text-align: left; padding: 7px 14px 7px 0; border-bottom: 1px solid #222; vertical-align: top; }
