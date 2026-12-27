@@ -54,6 +54,15 @@ function form(props, submitText, submit, ...kids) {
   return f;
 }
 
+// edit is a button that opens the fields over the page
+const edit = (title, save, ...fields) => button('Edit', () => {
+  const d = el('dialog', {}, el('h2', {}, title), form({}, 'Save', async v => { await save(v); d.close(); await show(); }, ...fields),
+    el('p'), button('Cancel', () => d.close()));
+  d.onclose = () => d.remove();
+  document.body.append(d);
+  d.showModal();
+});
+
 function table(head, rows) {
   return el('div', {className: 'scroll'}, el('table', {},
     el('thead', {}, el('tr', {}, ...head.map(h => el('th', {}, h)))),
@@ -313,7 +322,7 @@ const views = {
   },
 
   async admin(tab = 'users', q) {
-    const tabs = el('p', {className: 'row'}, ...['users', 'labs', 'images', 'categories', 'audit'].map(t => {
+    const tabs = el('p', {className: 'row'}, ...['users', 'labs', 'classes', 'images', 'categories', 'audit'].map(t => {
       const a = link('#/admin/' + t, t);
       if (t === tab) a.ariaCurrent = 'page';
       return a;
@@ -335,17 +344,25 @@ const views = {
       users: async () => [search(), ...await list('/admin/users?' + query, ['User', 'Email', 'Since', 'Role', ''], u => [
         link('#/users/' + u.username, u.username), u.email, date(u.created_at), u.banned_at ? el('span', {className: 'bad'}, 'banned') : u.role,
         u.id === me.id ? '' : el('div', {className: 'row'},
+          edit(u.username, v => call('PATCH', '/admin/users/' + u.id, v),
+            field('Name', el('input', {name: 'display_name', value: u.display_name, maxLength: 60})),
+            field('Email', el('input', {name: 'email', type: 'email', value: u.email, required: true}))),
           set(u.role === 'admin' ? 'Make member' : 'Make admin', '/admin/users/' + u.id, {role: u.role === 'admin' ? 'member' : 'admin'}),
           set(u.banned_at ? 'Unban' : 'Ban', '/admin/users/' + u.id, {banned: !u.banned_at}), del('/admin/users/' + u.id, u.username))])],
       labs: async () => [el('div', {className: 'row'}, search(), link('#/admin/labs?status=pending', 'waiting for approval')), ...await list('/admin/labs?' + query, ['Lab', 'Author', 'Changed', 'Status', ''], l => [
         link('#/labs/' + l.id, l.title), l.author, date(l.updated_at), l.status,
         el('div', {className: 'row'}, l.status === 'draft' ? '' : l.status === 'pending' ? approve(l) : set(l.status === 'archived' ? 'Publish' : 'Archive', '/admin/labs/' + l.id, {status: l.status === 'archived' ? 'published' : 'archived'}),
           del('/admin/labs/' + l.id, l.title + ' and the progress of everyone on it (Archive keeps that)'))])],
+      classes: async () => [search(), ...await list('/admin/classrooms?' + query, ['Class', 'Owner', 'Members', 'Since', ''], c => [
+        link('#/classes/' + c.id, c.name), link('#/users/' + c.owner, c.owner), c.members, date(c.created_at),
+        del('/admin/classrooms/' + c.id, c.name + ', with its members and due dates')])],
       images: async () => [table(['Image', 'On top of', 'Labs', 'Status', ''], (await get('/admin/images')).items.map(i => [
         `${i.slug}:${i.version}`, i.base, i.labs, i.status,
         el('div', {className: 'row'}, set(i.status === 'ready' ? 'Deprecate' : 'Mark ready', '/admin/images/' + i.id, {status: i.status === 'ready' ? 'deprecated' : 'ready'}),
           del('/admin/images/' + i.id, i.slug))]))],
-      categories: async () => [table(['Category', 'Slug', 'Labs', ''], (await get('/categories')).items.map(c => [c.name, c.slug, c.labs, del('/admin/categories/' + c.id, c.name)])), el('p'),
+      categories: async () => [table(['Category', 'Slug', 'Labs', ''], (await get('/categories')).items.map(c => [c.name, c.slug, c.labs,
+        el('div', {className: 'row'}, edit(c.slug, v => call('PATCH', '/admin/categories/' + c.id, v), field('Name', el('input', {name: 'name', value: c.name, required: true}))),
+          del('/admin/categories/' + c.id, c.name))])), el('p'),
         form({className: 'narrow'}, 'Add', async v => { await call('POST', '/admin/categories', v); await show(); },
           field('Name', el('input', {name: 'name', required: true})), field('Slug', el('input', {name: 'slug', required: true, pattern: '[a-z0-9\\-]{2,40}'})))],
       audit: () => list('/admin/audit', ['When', 'Who', 'What', 'On', ''], a => [
