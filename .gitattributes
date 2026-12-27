@@ -1,1 +1,2 @@
 *.pb.go linguist-generated=true
+web/player/xterm/* linguist-vendored linguist-generated=true
