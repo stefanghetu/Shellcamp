@@ -58,6 +58,17 @@ It listens on 127.0.0.1 only: put a proxy with https in front, and its name in `
 
 `make test` after `make db-up`, and `make test-native` for the runtime, as root in a container.
 
+## Who did what
+
+| Ștefan Ghețu | Yolanda-Gabriela Ștefănescu |
+|---|---|
+| The sandbox runtime and `shellcampd`, the Docker driver | The database: schema, migrations, demo data |
+| Sessions, the checks of a step | Register, login and roles |
+| The terminal in the browser and the live page | The catalog: search, filters, sorting |
+| 7 labs about processes, signals, pipes, memory, namespaces | 7 labs about files, permissions, scripts, users |
+| Approval of labs, and changes to the admin panel | Lab editor, profiles, classes, admin panel |
+| The installer, CI and `scripts/dev.sh` | The site and the landing page, the Ubuntu images |
+
 ## Read more
 
 - [SANDBOX.md](SANDBOX.md): isolation, its limits, and running the daemon by hand
